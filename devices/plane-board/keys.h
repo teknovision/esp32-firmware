@@ -1,0 +1,70 @@
+// Plane board keys (KEY1 GPIO2, KEY2 GPIO3, KEY3 GPIO5, pressed = low).
+//
+// Why not ESPHome's gpio binary_sensor: its interrupt keeps only the latest pin state, so a press AND release that
+// both happen while the main loop is blocked (a plane fetch blocks it for 1 to 9 s) leave nothing behind and the
+// press is lost. Seen 2026-11-30 as "I have to press KEY2 twice". Here the interrupt counts falling edges, and a
+// 20 ms tick debounces and turns them into presses, so a press during a fetch is acted on when the fetch ends.
+#pragma once
+#include "driver/gpio.h"
+#include "esp_timer.h"
+
+namespace plane_keys {
+
+static const gpio_num_t PINS[3] = {GPIO_NUM_2, GPIO_NUM_3, GPIO_NUM_5};
+static volatile uint32_t falls[3] = {0, 0, 0};    // falling edges seen by the interrupt (bounces included)
+// 32-bit microseconds: one 32-bit read cannot tear when the ISR fires mid-read; unsigned maths handles wrap
+static volatile uint32_t last_edge_us[3] = {0, 0, 0};
+// Set at the end of setup(). Before that the pins are not configured and read low, which once looked like three
+// presses at boot and drew the screen before it existed (StoreProhibited crash, OTA rollback, 2026-11-30).
+static bool ready = false;
+static bool stable_low[3] = {false, false, false};
+static uint32_t seen_falls[3] = {0, 0, 0};
+
+static void IRAM_ATTR isr(void *arg) {
+  const int i = (int) (intptr_t) arg;
+  last_edge_us[i] = (uint32_t) esp_timer_get_time();
+  if (gpio_get_level(PINS[i]) == 0) falls[i] = falls[i] + 1;
+}
+
+// Called once at boot. Same ISR service flags as ESPHome's own esp32 gpio code, so either may install it first.
+inline void setup() {
+  esp_err_t r = gpio_install_isr_service(ESP_INTR_FLAG_LEVEL3);
+  if (r != ESP_OK && r != ESP_ERR_INVALID_STATE) ESP_LOGE("keys", "isr service failed: %d", r);
+  for (int i = 0; i < 3; i++) {
+    gpio_config_t c = {};
+    c.pin_bit_mask = 1ULL << PINS[i];
+    c.mode = GPIO_MODE_INPUT;
+    c.pull_up_en = GPIO_PULLUP_ENABLE;
+    c.intr_type = GPIO_INTR_ANYEDGE;
+    gpio_config(&c);
+    gpio_isr_handler_add(PINS[i], isr, (void *) (intptr_t) i);
+  }
+  // Start from the real levels, so a key held during boot is not taken as a press
+  for (int i = 0; i < 3; i++) {
+    stable_low[i] = gpio_get_level(PINS[i]) == 0;
+    seen_falls[i] = falls[i];
+  }
+  ready = true;
+}
+
+// Called every 20 ms. Returns a bit per key that was pressed since the last call.
+// A key is only looked at once it has had no edge for 30 ms (bounce settled). Then: down and not down before =
+// press; up, not down before, but new falling edges = a press and release that happened while the loop was busy.
+// Release (down before, up now) and a held key count nothing.
+inline uint8_t tick() {
+  if (!ready) return 0;
+  uint8_t pressed = 0;
+  const uint32_t now = (uint32_t) esp_timer_get_time();
+  for (int i = 0; i < 3; i++) {
+    if ((uint32_t) (now - last_edge_us[i]) <= 30000) continue;
+    const uint32_t f = falls[i];
+    const bool low = gpio_get_level(PINS[i]) == 0;
+    if (low && !stable_low[i]) pressed |= 1 << i;
+    else if (!low && !stable_low[i] && f != seen_falls[i]) pressed |= 1 << i;
+    stable_low[i] = low;
+    seen_falls[i] = f;
+  }
+  return pressed;
+}
+
+}  // namespace plane_keys

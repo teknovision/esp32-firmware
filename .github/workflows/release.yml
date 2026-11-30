@@ -2,9 +2,11 @@
 #   https://<owner>.github.io/<repo>/firmware/<device>/manifest.json  (+ the .ota.bin next to it)
 # Devices poll that manifest and install a build whose version differs from their own, unless it is older
 # (downgrade protection). The version is derived from the tag: v2026.11.25-1 becomes 2026.11.25.1.
-# Two secrets are used, only in the build job:
-#   OTA_SIGNING_KEY: the private OTA signing key (PEM). It signs the firmware and is deleted after the build.
-#   Every build is checked against the committed ota-public-key.pub, the key the devices trust.
+# Three secrets are used, only in the build job:
+#   OTA_SIGNING_KEY: the private ecdsa_v1 OTA signing key (PEM) for the original-ESP32 devices (room-light).
+#   OTA_SIGNING_KEY_RSA: the private rsa3072 OTA signing key (PEM) for the ESP32-S3 devices (plane-board).
+#   Each device job writes only the key its device needs, and deletes it after the build. Every build is checked
+#   against the committed public key of its scheme (ota-public-key.pub or ota-public-key-rsa3072.pub).
 #   WEB_PASSWORD: the device web page password (16 to 64 letters or digits). It is compiled into the public
 #   firmware file, so it only keeps out casual LAN users and websites.
 # Wi-Fi and Hue settings are still entered on the device, never built in.
@@ -123,26 +125,65 @@ jobs:
             exit 1
           fi
 
+      # Build the tag, never the branch. Needed before the key table below, which reads devices/<device>.yaml.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: refs/tags/${{ needs.prepare.outputs.tag }}
           persist-credentials: false
 
-      # The device yaml reads ../keys/signing_key.pem, relative to devices/. build-action mounts the workspace
+      # One row per device. The signing scheme follows the chip: ecdsa_v1 only exists on the original ESP32,
+      # the ESP32-S3 needs a V2 scheme (rsa3072). A new device must get a row here, or the run stops.
+      - name: Pick the signing key for this device
+        id: key
+        env:
+          DEVICE: ${{ matrix.device }}
+        run: |
+          set -euo pipefail
+          case "$DEVICE" in
+            room-light)
+              secret=OTA_SIGNING_KEY; key_file=keys/signing_key.pem; pub=ota-public-key.pub; version=1 ;;
+            plane-board)
+              secret=OTA_SIGNING_KEY_RSA; key_file=keys/signing_key_rsa3072.pem; pub=ota-public-key-rsa3072.pub; version=2 ;;
+            *)
+              echo "::error::No signing key row for device '$DEVICE'. Add one to the 'Pick the signing key for this device' step."
+              exit 1 ;;
+          esac
+          # The device yaml must point at the same key file, or the build would sign with a key nobody checks.
+          if ! grep -qE "^[[:space:]]*signing_key:[[:space:]]*\.\./$key_file[[:space:]]*\$" "devices/$DEVICE.yaml"; then
+            echo "::error::devices/$DEVICE.yaml does not use signing_key: ../$key_file"
+            exit 1
+          fi
+          {
+            echo "secret=$secret"
+            echo "key_file=$key_file"
+            echo "pub=$pub"
+            echo "version=$version"
+          } >> "$GITHUB_OUTPUT"
+          echo "$DEVICE: secret $secret, key $key_file, public key $pub, espsecure --version $version"
+
+      # The device yaml reads ../keys/<key file>, relative to devices/. build-action mounts the workspace
       # into the ESPHome container at /github/workspace and builds from there, so this path is visible to it.
       - name: Write the OTA signing key
         env:
-          # Passed through env, never pasted into the script.
+          # Passed through env, never pasted into the script. Only the one named by the table above is written.
           OTA_SIGNING_KEY: ${{ secrets.OTA_SIGNING_KEY }}
+          OTA_SIGNING_KEY_RSA: ${{ secrets.OTA_SIGNING_KEY_RSA }}
+          SECRET: ${{ steps.key.outputs.secret }}
+          KEY_FILE: ${{ steps.key.outputs.key_file }}
         run: |
           set -euo pipefail
-          if [ -z "${OTA_SIGNING_KEY:-}" ]; then
-            echo "::error::The GitHub secret OTA_SIGNING_KEY is empty or missing. Add the PEM text of keys/signing_key.pem under Settings, Secrets and variables, Actions."
+          case "$SECRET" in
+            OTA_SIGNING_KEY) key="${OTA_SIGNING_KEY:-}" ;;
+            OTA_SIGNING_KEY_RSA) key="${OTA_SIGNING_KEY_RSA:-}" ;;
+            *) echo "::error::Unknown secret name '$SECRET'"; exit 1 ;;
+          esac
+          if [ -z "$key" ]; then
+            echo "::error::The GitHub secret $SECRET is empty or missing. Add the PEM text of $KEY_FILE under Settings, Secrets and variables, Actions."
             exit 1
           fi
           umask 077
           mkdir -p keys
-          printf '%s\n' "$OTA_SIGNING_KEY" > keys/signing_key.pem
+          printf '%s\n' "$key" > "$KEY_FILE"
 
       - name: Build firmware
         id: build
@@ -163,11 +204,13 @@ jobs:
       - name: Delete the OTA signing key
         if: always()
         run: |
-          rm -f keys/signing_key.pem
-          if [ -e keys/signing_key.pem ]; then
-            echo "::error::Could not delete keys/signing_key.pem"
-            exit 1
-          fi
+          rm -f keys/signing_key.pem keys/signing_key_rsa3072.pem
+          for f in keys/signing_key.pem keys/signing_key_rsa3072.pem; do
+            if [ -e "$f" ]; then
+              echo "::error::Could not delete $f"
+              exit 1
+            fi
+          done
 
       # Exact version (the one used for the local builds), in its own venv so the runner's system Python is
       # untouched. Installed only after the private key is gone, so this code never sees it.
@@ -213,23 +256,33 @@ jobs:
           EOF
           ls -l "$dest"
 
-      # Checks against ota-public-key.pub from the checked-out tag, the key the devices already trust, not against
-      # whatever key is in the secret. A wrong secret therefore fails here instead of publishing a build that every
-      # device would refuse.
+      # Checks against the committed public key from the checked-out tag (ota-public-key.pub for ecdsa_v1,
+      # ota-public-key-rsa3072.pub for rsa3072), the key the devices already trust, not against whatever key is in
+      # the secret. A wrong secret therefore fails here instead of publishing a build that every device would refuse.
       - name: Check the OTA signature
         env:
           DEVICE: ${{ matrix.device }}
+          pub: ${{ steps.key.outputs.pub }}
+          VERSION: ${{ steps.key.outputs.version }}
+          SECRET: ${{ steps.key.outputs.secret }}
         run: |
           set -euo pipefail
-          pub=ota-public-key.pub
           if [ ! -f "$pub" ]; then
             echo "::error::$pub is missing from the tag. It is the public key the devices trust; commit it."
             exit 1
           fi
-          size=$(wc -c < "$pub" | tr -d ' ')
-          if [ "$size" -ne 64 ]; then
-            echo "::error::$pub is $size bytes, expected exactly 64 (raw ecdsa_v1 public key from espsecure extract-public-key --version 1)."
-            exit 1
+          if [ "$VERSION" = 1 ]; then
+            size=$(wc -c < "$pub" | tr -d ' ')
+            if [ "$size" -ne 64 ]; then
+              echo "::error::$pub is $size bytes, expected exactly 64 (raw ecdsa_v1 public key from espsecure extract-public-key --version 1)."
+              exit 1
+            fi
+          else
+            # A PEM public key from espsecure extract-public-key --version 2, never a private key.
+            if ! grep -q -- '-----BEGIN PUBLIC KEY-----' "$pub" || grep -q 'PRIVATE' "$pub"; then
+              echo "::error::$pub is not a PEM public key (espsecure extract-public-key --version 2)."
+              exit 1
+            fi
           fi
           shopt -s nullglob
           files=(site/firmware/"$DEVICE"/*.ota.bin)
@@ -238,8 +291,8 @@ jobs:
             exit 1
           fi
           for f in "${files[@]}"; do
-            if ! "$RUNNER_TEMP/esptool/bin/espsecure" verify-signature --version 1 --keyfile "$pub" "$f"; then
-              echo "::error::$f does not verify against $pub: the OTA_SIGNING_KEY secret does not match ota-public-key.pub, so devices would refuse this build."
+            if ! "$RUNNER_TEMP/esptool/bin/espsecure" verify-signature --version "$VERSION" --keyfile "$pub" "$f"; then
+              echo "::error::$f does not verify against $pub: the $SECRET secret does not match $pub, so devices would refuse this build."
               exit 1
             fi
           done

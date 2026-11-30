@@ -1,0 +1,267 @@
+# Plane board: e-paper picture frame that shows the planes near the house and flags any that pass right over it.
+# Parts: Seeed TRMNL 7.5" (OG) DIY Kit (800x480 screen + XIAO ESP32-S3 Plus + battery), bought at berrybase.ch.
+# Pins from Seeed's ESPHome guide: wiki.seeedstudio.com/ogdiy_kit_works_with_esphome.
+# Data: adsb.fi open data (adsb.lol as fallback), adsbdb routes, Open-Meteo weather and place search. No keys.
+#
+# Why a prediction and not a snapshot: a plane moves 3 to 5 km per minute, so it is almost never inside a 200 m circle
+# at the exact second we look. Instead each plane's heading and speed give the closest point it will reach to the house.
+#
+# No secrets in this file. Wi-Fi is entered once through the open "plane-board-setup" hotspot, the place on the
+# web page (http://plane-board.local, section Location). Firmware updates are pulled from GitHub Pages.
+# Do NOT rename any entity: stored settings are found by the entity name.
+#
+# The data fetch, maths and drawing live in plane-board/common.yaml (with its images and keys.h). That folder holds
+# no .yaml at the top level of devices/, so the release workflow builds only this file for the plane board.
+
+substitutions:
+  name: plane-board
+  friendly_name: Plane Board
+  project_name: "teknovision.planeboard"
+  update_manifest_url: "https://teknovision.github.io/esp32-firmware/firmware/plane-board/manifest.json"
+  # The board runs on its battery, so it keeps the radio settings it had before this repo: ESP32 default light
+  # power saving and full 20 dB (CONFIG_ESP_PHY_MAX_WIFI_TX_POWER=20 in its earlier build), not the shared
+  # package's none / 15dB, which suit a USB-powered device.
+  wifi_power_save_mode: light
+  wifi_output_power: 20dB
+  display_platform: waveshare_epaper
+  # Full e-paper refresh at most every 180 s (Waveshare's advice for this panel), except for a new plane,
+  # the OVER banner starting or ending, or a button press.
+  min_refresh_s: "180"
+  # landscape or portrait, to match how the frame stands; the screen is turned in software
+  orientation: landscape
+
+packages:
+  pull_update: !include ../packages/pull-update.yaml
+  runtime_wifi: !include ../packages/runtime-wifi.yaml
+  plane_board: !include plane-board/common.yaml
+
+esphome:
+  name: ${name}
+  friendly_name: ${friendly_name}
+  # Relative to this file's folder (ESPHome resolves includes against the config folder).
+  includes:
+    - plane-board/keys.h
+  # No on_boot here: it would merge into the common file's on_boot and move its first redraw before the display
+  # exists (that crashed twice at boot on 2026-11-30). The keys set themselves up on the first 20 ms tick instead.
+
+esp32:
+  board: esp32-s3-devkitc-1
+  variant: esp32s3
+  framework:
+    type: esp-idf
+    advanced:
+      # The firmware file is public, so an update must prove it came from us: the build signs it with the private
+      # key and the board refuses any update (also a captive portal upload) not signed by that key. ESP32-S3 only
+      # has the V2 schemes (ESPHome lists ecdsa_v1 as original-ESP32 only), so rsa3072 with its own key, not the
+      # room light's ecdsa_v1 key. No eFuse is burned, so a lost key only means one USB reflash with a new key.
+      # The path is relative to this file; keys/ is git-ignored.
+      signed_ota_verification:
+        signing_scheme: rsa3072
+        signing_key: ../keys/signing_key_rsa3072.pem
+      # Refuses an older version, so an old but validly signed release cannot be replayed onto the board.
+      # Needs a dotted-numeric project version (CI derives it from the tag).
+      enable_ota_downgrade_protection: true
+
+# The XIAO ESP32-S3 Plus has 8 MB octal PSRAM (setting from Seeed's ESPHome guide for this kit).
+# The plane list for 15 km can be 15 to 30 KB; the reply buffer and the JSON parser use PSRAM when it is there.
+psram:
+  mode: octal
+  speed: 80MHz
+
+logger:
+
+# No native API on purpose (same reason as the room light, see the README): the web page with its login is the
+# only way in, and there is no 15 min "no client" reboot.
+
+# OTA, Wi-Fi, captive portal and http_request come from the two shared packages above.
+
+time:
+  - platform: sntp
+    id: sntp_time
+    timezone: Europe/Zurich
+
+spi:
+  clk_pin: GPIO7
+  mosi_pin: GPIO9
+
+display:
+  - id: !extend eink
+    cs_pin: GPIO44
+    dc_pin: GPIO10
+    busy_pin:
+      number: GPIO4
+      inverted: true
+    reset_pin: GPIO38
+    # Model 7.50inv2p does partial refresh, which wears the panel less and does not flash black and white on
+    # each change.
+    model: 7.50inV2p
+    rotation: ${ 90 if orientation == "portrait" else 0 }
+
+# The three keys on top of the kit (pins from Seeed's ESPHome guide). Pressed = low, so inverted.
+# KEY1 zoom in, KEY2 zoom out, KEY3 next view (planes, weather, planes and weather).
+# Our own interrupt counter in plane-board/keys.h, so a press made while a fetch blocks the board is not lost
+# (ESPHome's gpio binary_sensor dropped those). Presses are acted on within 20 ms, or right after a fetch ends.
+# Battery, as in Seeed's ESPHome guide for this kit: GPIO6 switches the measuring divider on, GPIO1 reads half
+# the battery voltage. Read every 5 minutes with the divider on only while measuring, to save power.
+# The percent goes to battery_update in the common file, which decides what the screen shows.
+output:
+  - platform: gpio
+    pin: GPIO6
+    id: bsp_battery_enable
+
+sensor:
+  - platform: adc
+    pin: GPIO1
+    id: battery_voltage
+    internal: true
+    attenuation: 12db
+    update_interval: never
+    filters:
+      - multiply: 2.0
+  - platform: template
+    id: battery_level
+    name: "Battery"
+    icon: mdi:battery
+    unit_of_measurement: "%"
+    accuracy_decimals: 0
+    entity_category: diagnostic
+    update_interval: never
+    lambda: 'return id(battery_voltage).state;'
+    filters:
+      # Seeed's table (voltage -> percent) for this kit's battery
+      - calibrate_linear:
+          - 4.15 -> 100.0
+          - 3.96 -> 90.0
+          - 3.91 -> 80.0
+          - 3.85 -> 70.0
+          - 3.80 -> 60.0
+          - 3.75 -> 50.0
+          - 3.68 -> 40.0
+          - 3.58 -> 30.0
+          - 3.49 -> 20.0
+          - 3.41 -> 10.0
+          - 3.30 -> 5.0
+          - 3.27 -> 0.0
+      - clamp:
+          min_value: 0
+          max_value: 100
+    web_server: { sorting_group_id: grp_advanced, sorting_weight: 1 }
+    on_value:
+      - script.execute: { id: battery_update, pct: !lambda 'return x;' }
+
+interval:
+  - interval: 20ms
+    then:
+      - lambda: |-
+          static bool keys_set = false;
+          if (!keys_set) { plane_keys::setup(); keys_set = true; }
+          const uint8_t p = plane_keys::tick();
+          if (!id(booted)) return;   // nothing may draw before the common on_boot (-100) has run
+          if (p & 1) id(zoom_in).execute();
+          if (p & 2) id(zoom_out).execute();
+          if (p & 4) id(next_view).execute();
+  # Network state for the screen. The Wi-Fi setup screen (QR code for the open hotspot, its name, "no password"
+  # and http://192.168.4.1) shows only while no Wi-Fi is saved and the hotspot is up, which is the first setup.
+  # A set up board whose Wi-Fi is down only gets the small "No Wi-Fi" note, even after the hotspot opens again
+  # (wifi_ap_timeout), so the wall never invites passers-by to reconfigure it.
+  - interval: 2s
+    then:
+      - script.execute:
+          id: setup_update
+          wifi_ok: !lambda 'return wifi::global_wifi_component->is_connected();'
+          ap_on: !lambda 'return wifi::global_wifi_component->is_ap_active() && !wifi::global_wifi_component->has_sta();'
+          # has_sta() is true once a home Wi-Fi was saved through the setup page
+          saved: !lambda 'return wifi::global_wifi_component->has_sta();'
+          ssid: "${name}-setup"   # the hotspot name runtime-wifi.yaml gives it
+          # The hotspot is open: no password, so the QR code is a "nopass" one (see setup_update in common.yaml).
+          pw: ""
+          ip: !lambda |-
+            for (auto &a : wifi::global_wifi_component->get_ip_addresses()) {
+              if (a.is_ip4()) {
+                char buf[network::IP_ADDRESS_BUFFER_SIZE];
+                return std::string(a.str_to(buf));
+              }
+            }
+            return std::string("${name}.local");
+          no_place: false
+  - interval: 5min
+    then:
+      - output.turn_on: bsp_battery_enable
+      - delay: 200ms
+      - component.update: battery_voltage
+      - component.update: battery_level
+      - output.turn_off: bsp_battery_enable
+
+# Settings page on the home network: http://plane-board.local/ (or the board's IP address).
+# It shows the settings below in groups (Location, Radar, View, Weather, Night, Advanced, About) plus the "Last
+# lookup" line of the place search; the buttons and other internal parts are hidden.
+# The login (user admin, the web password), ota: false and local: true come from runtime-wifi.yaml.
+web_server:
+  port: 80
+  version: 3
+  log: false           # no log stream on the page
+  sorting_groups:
+    - id: grp_location
+      name: "Location"
+      sorting_weight: 10
+    - id: grp_radar
+      name: "Radar"
+      sorting_weight: 20
+    - id: grp_view
+      name: "View"
+      sorting_weight: 30
+    - id: grp_weather
+      name: "Weather"
+      sorting_weight: 40
+    - id: grp_advanced
+      name: "Advanced"
+      sorting_weight: 50
+    - id: grp_night
+      name: "Night"
+      sorting_weight: 45
+    - id: grp_about
+      name: "About"
+      sorting_weight: 60
+
+text:
+  - id: !extend set_find
+    web_server: { sorting_group_id: grp_location, sorting_weight: 2 }
+
+text_sensor:
+  - id: !extend place_show
+    web_server: { sorting_group_id: grp_location, sorting_weight: 1 }
+  # Credits: adsb.fi asks to be cited with a link; the others are named too
+  - id: !extend credits
+    web_server: { sorting_group_id: grp_about, sorting_weight: 1 }
+  - id: !extend geo_status
+    web_server: { sorting_group_id: grp_location, sorting_weight: 3 }
+
+number:
+  - id: !extend set_lat
+    web_server: { sorting_group_id: grp_location, sorting_weight: 4 }
+  - id: !extend set_lon
+    web_server: { sorting_group_id: grp_location, sorting_weight: 5 }
+  - id: !extend set_over
+    web_server: { sorting_group_id: grp_radar, sorting_weight: 2 }
+  - id: !extend set_batt_warn
+    web_server: { sorting_group_id: grp_advanced, sorting_weight: 2 }
+  - id: !extend set_awake_min
+    web_server: { sorting_group_id: grp_night, sorting_weight: 4 }
+
+switch:
+  - id: !extend set_night
+    web_server: { sorting_group_id: grp_night, sorting_weight: 1 }
+
+datetime:
+  - id: !extend set_sleep
+    web_server: { sorting_group_id: grp_night, sorting_weight: 2 }
+  - id: !extend set_wake
+    web_server: { sorting_group_id: grp_night, sorting_weight: 3 }
+
+select:
+  - id: !extend set_range
+    web_server: { sorting_group_id: grp_radar, sorting_weight: 1 }
+  - id: !extend set_view
+    web_server: { sorting_group_id: grp_view, sorting_weight: 1 }
+  - id: !extend set_source
+    web_server: { sorting_group_id: grp_weather, sorting_weight: 1 }

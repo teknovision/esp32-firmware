@@ -1,8 +1,8 @@
 # ESP32 firmware (pull updates, signed)
 
-This repo holds the ESPHome firmware for my ESP32 devices. The first device is Lighty, the room light controller (`devices/room-light.yaml`).
+This repo holds the ESPHome firmware for my ESP32 devices: Lighty, the room light controller (`devices/room-light.yaml`), and the plane board, an e-paper frame that shows the planes near the house and the weather (`devices/plane-board.yaml`).
 
-No file in this repo holds a secret. There is no Wi-Fi password, no OTA password and no API key in any file. Two secrets are used only at build time: the OTA signing key and the web page password (see "Signed updates" and "Accepted risks"). Each device gets its settings at runtime:
+No file in this repo holds a secret. There is no Wi-Fi password, no OTA password and no API key in any file. Two kinds of secret are used only at build time: the OTA signing keys (one per signing scheme) and the web page password (see "Signed updates" and "Accepted risks"). Each device gets its settings at runtime:
 
 - Wi-Fi is entered once through a setup hotspot. The device keeps it across firmware updates.
 - Device settings (for Lighty: the Hue bridge, bridge id, key and ids) are typed on the device web page. They are kept in flash.
@@ -15,15 +15,18 @@ ESPHome version: 2026.9.1, framework esp-idf.
 
 - `packages/pull-update.yaml`: shared. Project name and version, the "Firmware" update entity, the "Auto update" switch, the "Check for update" button, http_request and OTA by http_request only.
 - `packages/runtime-wifi.yaml`: shared. Wi-Fi with no network in the file, the open `<name>-setup` hotspot, the captive portal and the web page with its login (`web_server: ota: false`, `auth:`, `local: true`).
-- `devices/<device>.yaml`: one file per device. The release workflow builds every `.yaml` file in this folder. Each device turns on signed updates and downgrade protection under `esp32: framework: advanced:`.
+- `devices/<device>.yaml`: one file per device. The release workflow builds every `.yaml` file in this folder (not in its subfolders). Each device turns on signed updates and downgrade protection under `esp32: framework: advanced:`.
+- `devices/plane-board/`: plane board only. `common.yaml` (data fetch, maths, drawing, settings), `keys.h` (the three keys) and the images it draws (`airline-logos/`, `plane-silhouettes/`, `weather-icons/`). A subfolder, so the workflow does not try to build `common.yaml` as a device. Image paths in `common.yaml` and `airline-logos/logos.yaml` are written relative to the file they are in: ESPHome 2026.9.1 first looks in the folder of the device yaml, then next to the yaml file that declares the path (`_existing_path` in `esphome/config_validation.py`). `!include` paths are always relative to the including file.
 - `devices/hue_tls.h`: Lighty only. The verified Hue requests and the two Hue root certificates, included from `devices/room-light.yaml` (see "Custom code: verified Hue calls").
-- `keys/signing_key.pem`: the private OTA signing key. Never in git (`keys/` and `*.pem` are ignored). Only on the build machine and in the GitHub secret `OTA_SIGNING_KEY`.
-- `ota-public-key.pub`: the public half of that key (raw 64 bytes). Public, committed on purpose.
+- `keys/signing_key.pem`: the private ecdsa_v1 OTA signing key (room light). Never in git (`keys/` and `*.pem` are ignored). Only on the build machine and in the GitHub secret `OTA_SIGNING_KEY`.
+- `keys/signing_key_rsa3072.pem`: the private rsa3072 OTA signing key (plane board). Never in git. Only on the build machine and in the GitHub secret `OTA_SIGNING_KEY_RSA`.
+- `ota-public-key.pub`: the public half of the ecdsa_v1 key (raw 64 bytes). Public, committed on purpose.
+- `ota-public-key-rsa3072.pub`: the public half of the rsa3072 key (PEM text). Public, committed on purpose.
 - `.github/workflows/release.yml`: builds, signs and publishes on each GitHub release.
 
 ## Signed updates
 
-Every firmware is signed with the private key in `keys/signing_key.pem` (scheme `ecdsa_v1`, works on every ESP32 revision). The device holds the matching public key and installs only firmware signed with it. This also covers uploads through the setup hotspot.
+Every firmware is signed with a private key: the room light with `keys/signing_key.pem` (scheme `ecdsa_v1`, works on every revision of the original ESP32), the plane board with `keys/signing_key_rsa3072.pem` (scheme `rsa3072`, because the ESP32-S3 has no `ecdsa_v1`). The device holds the matching public key and installs only firmware signed with it. This also covers uploads through the setup hotspot.
 
 No eFuse is burned. If the key is lost, flash a build with a new key once over USB (`esphome run devices/<device>.yaml`). The saved Wi-Fi and settings stay.
 
@@ -31,14 +34,16 @@ Create a key once:
 
 ```sh
 espsecure generate-signing-key --version 1 keys/signing_key.pem
+espsecure generate-signing-key --version 2 --scheme rsa3072 keys/signing_key_rsa3072.pem
 ```
 
-Keep a copy somewhere safe, outside this repo. Put the full PEM text in the GitHub secret `OTA_SIGNING_KEY`.
+Keep a copy somewhere safe, outside this repo. Put the full PEM text in the GitHub secret `OTA_SIGNING_KEY` (ecdsa_v1) or `OTA_SIGNING_KEY_RSA` (rsa3072).
 
-`ota-public-key.pub` is the public key the devices trust. The release workflow checks every build against it and stops if the build is signed with any other key, so a wrong `OTA_SIGNING_KEY` secret never reaches the devices. Create it from a new key:
+`ota-public-key.pub` and `ota-public-key-rsa3072.pub` are the public keys the devices trust. The release workflow checks every build against the one of its scheme (a small table per device in the step "Pick the signing key for this device") and stops if the build is signed with any other key, so a wrong secret never reaches the devices. Create them from a new key:
 
 ```sh
 espsecure extract-public-key --version 1 --keyfile keys/signing_key.pem ota-public-key.pub
+espsecure extract-public-key --version 2 --keyfile keys/signing_key_rsa3072.pem ota-public-key-rsa3072.pub
 ```
 
 Changing the key means a USB reflash of every device, because each device only accepts updates signed with the key it was built with.
@@ -47,7 +52,7 @@ After a failed or refused install (bad signature, older version) the device does
 
 ## Build locally
 
-You need the key file at `keys/signing_key.pem` and a web password:
+You need the device's key file (`keys/signing_key.pem` for the room light, `keys/signing_key_rsa3072.pem` for the plane board) and a web password:
 
 ```sh
 esphome -s web_password 'AbCd1234AbCd1234' config devices/<device>.yaml
@@ -86,14 +91,14 @@ A build without `web_password` fails on purpose. A local build has version `0.0.
          enable_ota_downgrade_protection: true
    ```
 
-   `ecdsa_v1` only works on the original ESP32. Other chips need a different scheme.
+   Pick the scheme by chip. Original ESP32 (`variant: esp32`): `ecdsa_v1` with `../keys/signing_key.pem`, as above (`rsa3072` would need chip revision 3.0 or newer). ESP32-S3 and the other newer chips: `signing_scheme: rsa3072` with `signing_key: ../keys/signing_key_rsa3072.pem`, as in `devices/plane-board.yaml` (ESPHome 2026.9.1 allows `ecdsa_v1` only on the original ESP32). Then add a row for the device to the step "Pick the signing key for this device" in `.github/workflows/release.yml`; without a row the release stops.
 5. Do not add `ssid`, `password`, `networks`, `ota: platform: esphome` or any `!secret`. Put anything private in a template `text` entity with `restore_value: true` and `optimistic: true`. Use `mode: password` for keys.
    Do not add an `api:` block to a device that holds a password text. The native API sends text values unmasked, so any LAN client could read the key.
 6. Check it: `esphome -s web_password 'AbCd1234AbCd1234' config devices/<device>.yaml`, then the same with `compile`.
 
 ## First setup of a device
 
-1. Flash once over USB: `esphome -s web_password 'AbCd1234AbCd1234' run devices/<device>.yaml` and pick the USB port. The key file must be at `keys/signing_key.pem` and be the same key as in the GitHub secret `OTA_SIGNING_KEY`, or the device refuses the released updates. Use the same password as in the GitHub secret `WEB_PASSWORD`, so the login stays the same after the first update.
+1. Flash once over USB: `esphome -s web_password 'AbCd1234AbCd1234' run devices/<device>.yaml` and pick the USB port. The key file must be at the path the device yaml names (`keys/signing_key.pem` or `keys/signing_key_rsa3072.pem`) and be the same key as in the matching GitHub secret (`OTA_SIGNING_KEY` or `OTA_SIGNING_KEY_RSA`), or the device refuses the released updates. Use the same password as in the GitHub secret `WEB_PASSWORD`, so the login stays the same after the first update.
 2. The device finds no Wi-Fi and opens the hotspot `<name>-setup` (no password). Join it with a phone. The setup page opens by itself, or go to http://192.168.4.1.
 3. Pick your Wi-Fi and enter its password. The device restarts and joins it.
 4. Open `http://<name>.local` and log in (user `admin`, the web password). Fill in the config texts in the Configuration section.
@@ -108,7 +113,7 @@ Moving Lighty from the old `home-sensors/esphome/light-sensor.yaml`: the old fir
 
 1. Commit and push the change to `main`.
 2. On GitHub, create a release with a tag like `v2026.11.24-1`: `v`, the date as `year.month.day`, then optionally `-` and 1 to 3 digits. Any other tag stops the workflow, also one without the leading `v`. The firmware version comes from the tag: drop the `v`, turn `-` into `.`. So `v2026.11.24-1` becomes `2026.11.24.1`.
-3. The workflow builds and signs every device, checks the signature against `ota-public-key.pub` and publishes `firmware/<device>/manifest.json` and the `.ota.bin` next to it.
+3. The workflow builds and signs every device, checks the signature against the public key of its scheme and publishes `firmware/<device>/manifest.json` and the `.ota.bin` next to it.
 4. Devices pull it within 6 hours. To update now, press "Check for update" on the device page. "Auto update" is on by default. Anyone who can log in to the page can turn it off or press Install on the "Firmware" entity. With "Auto update" off, the device only reports the update.
 
 The device installs a newer version and refuses an older one (downgrade protection). The same version can be installed again. To roll back, release the old code under a new, higher tag. You can start the workflow by hand (Actions, Release firmware, Run workflow) with an existing tag. It always builds the code of that tag, never the branch, and stops with an error if the tag does not exist.
@@ -116,14 +121,39 @@ The device installs a newer version and refuses an older one (downgrade protecti
 One-time GitHub setup:
 
 - Settings, Pages, Source "GitHub Actions".
-- Settings, Secrets and variables, Actions: add `OTA_SIGNING_KEY` (the PEM text of `keys/signing_key.pem`) and `WEB_PASSWORD` (the web page password, 16 to 64 letters or digits). The workflow stops if either is empty or the password has any other character.
+- Settings, Secrets and variables, Actions: add `OTA_SIGNING_KEY` (the PEM text of `keys/signing_key.pem`), `OTA_SIGNING_KEY_RSA` (the PEM text of `keys/signing_key_rsa3072.pem`) and `WEB_PASSWORD` (the web page password, 16 to 64 letters or digits). A device job stops if the key secret it needs is empty, and every job stops if the password is empty or has any other character.
+
+## Plane board
+
+Seeed TRMNL 7.5" (OG) DIY kit: 800x480 e-paper, XIAO ESP32-S3 Plus with 8 MB PSRAM, battery and three keys on top. `devices/plane-board.yaml` holds the pins, battery and keys; `devices/plane-board/common.yaml` holds the rest. Data: adsb.fi open data (adsb.lol as fallback), adsbdb for routes, Open-Meteo for the weather (MeteoSwiss model by default) and the place search. No API keys. All of them are HTTPS and checked against the certificate bundle (`verify_ssl` stays true for this board).
+
+First setup:
+
+1. Flash once over USB: `esphome -s web_password '<web password>' run devices/plane-board.yaml`. It needs `keys/signing_key_rsa3072.pem`, the same key as in the secret `OTA_SIGNING_KEY_RSA`. A local build has version `0.0.0`, so the next release replaces it.
+2. With no Wi-Fi saved, the screen shows "Wi-Fi setup" with a QR code for the open hotspot `plane-board-setup`, the hotspot name, "No password" and http://192.168.4.1. Join it (scan the code or pick it by hand), pick the home Wi-Fi on the page and enter its password.
+3. The board joins the Wi-Fi. Open http://plane-board.local and log in (user `admin`, the web password). The page has a login now; the old plane board page had none.
+4. In Location, type the town in "Find place (press Enter to search)", or set "Home latitude" and "Home longitude". Until then the board has no place (none is built into the public firmware), shows "Choose your place" and sends no location anywhere.
+
+The setup screen only shows while no Wi-Fi is saved. A set up board whose Wi-Fi is down shows the small "No Wi-Fi" note, even after the hotspot opens again (`wifi_ap_timeout`, 10 min).
+
+What survives an update over the air: the saved Wi-Fi and every setting on the page (place name, home latitude and longitude, radar range, over-the-house distance, screen view, weather source, night mode, sleep and wake times, stay awake after a button press, low battery warning, "Auto update"). They are found by entity name, so never rename an entity. The "Find place" box itself is not kept on purpose, so a restart never repeats a lookup. What does not carry over: moving from the old `home-sensors/esphome/plane-board.yaml` build, which had the Wi-Fi in the file, means the first USB flash of this firmware finds no saved Wi-Fi, so do steps 2 and 3 once. Hypothesis, not tested on the board: the page settings keep their values across that flash because the entity names did not change; check them after the flash.
+
+Signing: the ESP32-S3 has no `ecdsa_v1`, so the plane board uses `rsa3072` with its own key, `keys/signing_key_rsa3072.pem`, in the GitHub secret `OTA_SIGNING_KEY_RSA`, and its public half `ota-public-key-rsa3072.pub`. Losing that key means one USB reflash of the plane board with a new key; the room light is not affected.
+
+Radio: the board runs on its battery, so it keeps ESP32 light power saving and 20 dB transmit power (substitutions `wifi_power_save_mode` and `wifi_output_power`), not the shared package's `none` and 15 dB.
+
+Credits and licences of the images in `devices/plane-board/`:
+
+- `airline-logos/logos/`: airline logos from Soaring Symbols (soaringsymbols.org), reduced to 1-bit. The logos are trademarks of their airlines, shown only to identify the airline on a private device.
+- `plane-silhouettes/`: top-down plane shapes made from the tar1090 markers by wiedehopf (github.com/wiedehopf/tar1090, `html/markers.js`), GPL v2 or later. Some shapes in that file carry their own CC BY 4.0 credit.
+- `weather-icons/`: drawn for this board (`make-weather-icons.py` in the home-sensors project).
 
 ## Accepted risks
 
 - Open setup hotspot. The device opens `<name>-setup` with no password at once when no Wi-Fi is saved, or after the saved Wi-Fi has been down for 10 minutes (`wifi_ap_timeout`). While it is up it is open. Only the Wi-Fi setup pages (including `/wifisave`) skip the web login, so anyone nearby can join it and set a different Wi-Fi. A device moved to a foreign Wi-Fi sends its next Hue command there, so the Hue key can leak. Kept on purpose (owner decision 26 Nov 2026): a Wi-Fi change needs no cable. A firmware upload on the hotspot is behind the web login and must also be signed with our key. Someone who wants to force the hotspot could jam or deauthenticate the home Wi-Fi. Turning on PMF (802.11w, protected management frames) or WPA3 on the home router makes that much harder.
 - Unverified firmware download while `verify_ssl` is false. Lighty keeps `verify_ssl` false, so the manifest and firmware download from GitHub Pages is not certificate-checked. The firmware is safe anyway: the device checks its signature and refuses older versions. A LAN attacker can hide an update or offer a file, which the device then refuses. The Hue calls do not use this switch: they are verified against the Hue root certificates and the "Hue bridge id" (see "Custom code: verified Hue calls"), so a device on the LAN that pretends to be the bridge gets a failed handshake and no Hue key.
-- Web login in a public firmware. The page asks for a login (digest). The password is compiled into the firmware, and the firmware file is public, so anyone who downloads and takes it apart can read the password. Someone who can sniff the LAN can also replay a captured digest login. The login keeps out casual LAN users and websites, not a targeted attacker. Anyone with the password can read the values and change settings, including "Auto update". The "Hue key" is hidden on the web page (shown as `********`, never sent to the browser). There is no native API, so no other way to read it over the network. Pointing "Hue bridge" at another host or changing "Hue bridge id" clears the key first, so it cannot be sent there.
-- Lost signing key. Without `keys/signing_key.pem` no new firmware can be installed over the air. Each device then needs one USB flash with a new key. Keep a safe copy of the key.
+- Web login in a public firmware. The page asks for a login (digest). The password is compiled into the firmware, and the firmware file is public, so anyone who downloads and takes it apart can read the password. Someone who can sniff the LAN can also replay a captured digest login. The login keeps out casual LAN users and websites, not a targeted attacker. Anyone with the password can read the values and change settings, including "Auto update". On the plane board that includes the home place and its latitude and longitude (accepted, LAN only). The "Hue key" is hidden on the web page (shown as `********`, never sent to the browser). There is no native API, so no other way to read it over the network. Pointing "Hue bridge" at another host or changing "Hue bridge id" clears the key first, so it cannot be sent there.
+- Lost signing key. Without `keys/signing_key.pem` (room light) or `keys/signing_key_rsa3072.pem` (plane board) no new firmware can be installed over the air on the devices of that scheme. Each of them then needs one USB flash with a new key. Keep a safe copy of both keys.
 
 ## Custom code: verified Hue calls
 
