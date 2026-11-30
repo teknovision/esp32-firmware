@@ -358,10 +358,11 @@ jobs:
         uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346 # v5.0.1
 
       - name: Wait before the second try
-        if: steps.deployment.outcome == 'failure'
+        if: steps.deployment.outcome == 'failure' && steps.deployment.outputs.page_url == ''
         run: sleep 45
 
       - name: Deploy to GitHub Pages (second try)
         id: deployment_retry
-        if: steps.deployment.outcome == 'failure'
+        # Only the #458 case: the first try failed before it created a deployment (so no page_url yet)
+        if: steps.deployment.outcome == 'failure' && steps.deployment.outputs.page_url == ''
         uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346 # v5.0.1
