@@ -58,6 +58,9 @@ substitutions:
   # Wi-Fi joined right now. No plane, route or weather request starts without it: ESPHome does not hold setup
   # until Wi-Fi is up (WiFiComponent has no can_proceed()), so the boot checks used to fail and wait. setup_update
   # starts the first checks as soon as it comes up. Demo builds need no network.
+  # Minutes from the last weather try to the next one: 15 after a success; after a miss 1, 2, 5, then 15; never
+  # more than 2 while there is no weather at all. Shared by fetch_weather_if_due and the "next try" text.
+  wx_wait_min: "([]() -> uint32_t { static const uint32_t b[] = {1, 2, 5, 15}; uint32_t w = id(wx_fail) > 0 ? b[std::min(id(wx_fail), 4) - 1] : 15; return id(w_have) ? w : std::min<uint32_t>(w, 2); })()"
   net_up: "(strcmp(\"${demo}\", \"false\") != 0 || wifi::global_wifi_component->is_connected())"
   # "true" = after 10 min without Wi-Fi, show a calm "No Wi-Fi" screen that tells how to start setup again
   # (hold the third button). Only for builds that have that button hold; others keep the small note.
@@ -258,6 +261,19 @@ globals:
     type: bool
   - id: wx_fail
     type: int
+  - id: wx_why              # short reason of the last failed weather try, for the screen ("Open-Meteo said 503")
+    type: std::string
+  # Texts for the no-weather screen (big and small line) and the weather footer, set by redraw_if_changed right
+  # before each draw so the screen and the redraw signature always agree
+  - id: wx_big
+    type: std::string
+  - id: wx_small
+    type: std::string
+  - id: wx_foot
+    type: std::string
+  - id: wx_icon             # weather icon kind drawn above wx_big (1 partly cloudy, 2 cloud, 3 rain)
+    type: int
+    initial_value: "1"
   - id: wx_last_try         # millis() of the last weather fetch, 0 = never
     type: uint32_t
     initial_value: "0"
@@ -1419,21 +1435,36 @@ display:
       // Place the weather is for; the demo always shows a well known public name, so no home town ends up in a build
       const std::string place = (strcmp("${demo}", "false") != 0) ? std::string("Zurich") : id(place_name_v);
       // w_at is set by the first good weather after boot; until then a miss or two is normal (Wi-Fi and TLS warming up)
-      std::string wx_right = !id(w_at).empty() ? "data from " + id(w_at) : id(wx_fail) >= 3 ? "no weather yet" : "getting the weather";
+      // While weather shows: "data from HH:MM". Otherwise the short form set with the no-weather texts.
+      std::string wx_right = id(w_have) ? (id(w_at).empty() ? std::string("") : "data from " + id(w_at)) : id(wx_foot);
       std::string plane_right = id(last_good).empty() ? "no data yet" : "data from " + id(last_good);
       // Portrait footers are narrow: the plane status without " within N km" (the range is in the corner)
       const std::string plane_status = (portrait && id(fail_count) == 0 && !id(last_good).empty() && !id(status_short).empty())
                                            ? id(status_short) : id(status_text);
-      // Calm wording while the first weather after a restart is on its way (fetch_weather_if_due retries after
-      // 1 and 2 min); only three misses in a row say that Open-Meteo is not answering.
-      auto no_weather = [&](int cx, int cy) {
-        const bool first = id(w_at).empty() && id(wx_fail) < 3;
+      // No weather to show: the texts come from redraw_if_changed (wx_big, wx_small). The big line drops to the
+      // smaller bold font when it does not fit the column, both lines are cut with ".." as a last resort.
+      // The icon (one of the weather icons already in the build, at size px) sits centred above the two lines,
+      // and the whole block is centred between top and bottom.
+      auto no_weather = [&](int cx, int top, int bottom, int size) {
         const int mw = 2 * std::min(cx, SW - cx) - 16;
-        it.print(cx, cy, id(f_mid), ink, TextAlign::TOP_CENTER, first ? "Getting the weather" : "No weather data");
-        const char *why = first ? "First check after a restart, back in a minute"
-                        : id(wx_fail) >= 3 ? "Open-Meteo is not answering, trying again every few minutes"
-                        : id(wx_fail) > 0 ? "Open-Meteo did not answer, trying again" : "Waiting for the first weather check";
-        it.print(cx, cy + 40, id(f_small), ink, TextAlign::TOP_CENTER, fit(why, id(f_small), mw).c_str());
+        const int y0 = top + std::max(0, (bottom - top - (size + 8 + 40 + 26)) / 2);
+        icon(id(wx_icon), size, cx - size / 2, y0);
+        font::Font *bf = text_w(id(wx_big), id(f_mid)) <= mw ? id(f_mid) : id(f_small_bold);
+        it.print(cx, y0 + size + 8, bf, ink, TextAlign::TOP_CENTER, fit(id(wx_big), bf, mw).c_str());
+        it.print(cx, y0 + size + 48, id(f_small), ink, TextAlign::TOP_CENTER, fit(id(wx_small), id(f_small), mw).c_str());
+      };
+      // No plane to feature: is the sky empty, or is there no plane data? The second must not read as "no planes".
+      // No data = no good list since boot, or three misses in a row (the radar was cleared then).
+      const bool no_plane_data = id(last_good).empty() || id(fail_count) >= 3;
+      const std::string np_big = !no_plane_data ? std::string("No planes nearby") : id(fail_count) == 0 ? std::string("Looking for planes") : std::string("No plane data");
+      const std::string np_small = !no_plane_data ? "Nothing in the air within " + to_string(range) + " km"
+                                 : id(fail_count) == 0 ? std::string("First check on its way") : id(fail_why);
+      // Full planes view without a featured plane: airliner silhouette (130 px, the only size) above the two lines
+      auto no_planes = [&](int cx, int y0, int w) {
+        it.image(cx - 65, y0, id(sil_airliner), ink, paper);
+        font::Font *bf = text_w(np_big, id(f_big)) <= w ? id(f_big) : id(f_mid);
+        it.print(cx, y0 + 140, bf, ink, TextAlign::TOP_CENTER, fit(np_big, bf, w).c_str());
+        it.print(cx, y0 + 195, id(f_small), ink, TextAlign::TOP_CENTER, fit(np_small, id(f_small), w).c_str());
       };
       // Plane status line for the footers, short when all is well
       auto plane_count = [&]() -> std::string {
@@ -1444,7 +1475,9 @@ display:
       // Short featured-plane block for the combined views: two lines, inverted when it is about to pass over
       auto plane_lines = [&](int x, int y, int w) {
         if (id(feat_flight).empty()) {
-          it.printf(x, y, id(f_small_bold), ink, "No planes within %d km", range);
+          // Too little room for a 130 px silhouette here: text only, but it says when there is no plane data
+          const std::string l1 = !no_plane_data ? "No planes within " + to_string(range) + " km" : np_big + ": " + np_small;
+          it.print(x, y, id(f_small_bold), ink, fit(l1, id(f_small_bold), w).c_str());
           if (!id(last_overhead).empty()) it.print(x, y + 28, id(f_small), ink, fit("Last one over: " + id(last_overhead), id(f_small), w).c_str());
           return;
         }
@@ -1483,8 +1516,7 @@ display:
             it.print(22, 392, id(f_mid), paper, fit(when_text(true), id(f_mid), 355).c_str());
           }
         } else {
-          it.print(195, 150, id(f_big), ink, TextAlign::TOP_CENTER, "No planes nearby");
-          it.printf(195, 205, id(f_small), ink, TextAlign::TOP_CENTER, "Nothing in the air within %d km", range);
+          no_planes(195, 40, 364);
         }
         if (!id(last_overhead).empty() && !id(feat_over))
           it.print(16, 400, id(f_small), ink, fit("Last one over: " + id(last_overhead), id(f_small), 364).c_str());
@@ -1509,8 +1541,7 @@ display:
             it.print(460, 720, id(f_small_bold), paper, TextAlign::TOP_RIGHT, when_text(true).c_str());
           }
         } else {
-          it.print(240, 470, id(f_big), ink, TextAlign::TOP_CENTER, "No planes nearby");
-          it.printf(240, 525, id(f_small), ink, TextAlign::TOP_CENTER, "Nothing in the air within %d km", range);
+          no_planes(240, 425, 448);
         }
         if (!id(last_overhead).empty() && !id(feat_over))
           it.print(16, 720, id(f_small), ink, fit("Last one over: " + id(last_overhead), id(f_small), 448).c_str());
@@ -1557,7 +1588,7 @@ display:
           }
         } else {
           it.print(16, 10, id(f_mid), ink, fit(place, id(f_mid), 768).c_str());
-          no_weather(400, 180);
+          no_weather(400, 44, 430, 112);
         }
         footer("", wx_right);
       } else if (vw == 1) {
@@ -1609,7 +1640,7 @@ display:
           }
         } else {
           it.print(16, 10, id(f_mid), ink, fit(place, id(f_mid), 448).c_str());
-          no_weather(240, 360);
+          no_weather(240, 44, 750, 112);
         }
         footer("", wx_right);
       } else if (!portrait) {
@@ -1647,7 +1678,7 @@ display:
           }
         } else {
           it.print(16, 10, id(f_small_bold), ink, fit(place, id(f_small_bold), 364).c_str());
-          no_weather(195, 120);
+          no_weather(195, 36, 226, 56);
           it.line(10, 228, 385, 228, ink);
         }
         it.line(10, 356, 385, 356, ink);
@@ -1685,7 +1716,7 @@ display:
           }
         } else {
           it.print(16, 8, id(f_mid), ink, fit(place, id(f_mid), 448).c_str());
-          no_weather(240, 60);
+          no_weather(240, 40, 156, 40);
           it.line(10, 158, 470, 158, ink);
         }
         it.line(10, 266, 470, 266, ink);
@@ -2271,6 +2302,9 @@ script:
                           on_error:
                             then:
                               - lambda: 'id(fail_why) = "No answer from adsb.fi or adsb.lol";'
+                else:
+                  # Say what is really wrong on the planes footer, not blame adsb.fi for a router restart
+                  - lambda: 'id(fail_why) = "No Wi-Fi";'
       - lambda: |-
           // Auto view: also after a failed check, so the hold ends on time and a dropped plane list means weather
           ${auto_view_apply}
@@ -2641,9 +2675,7 @@ script:
       - lambda: |-
           if (id(view) != 0) id(wx_seen) = std::max<uint32_t>(millis(), 1);
           bool wanted = id(view) != 0 || id(set_auto).state || (id(wx_seen) != 0 && millis() - id(wx_seen) < 3600000UL);
-          static const uint32_t backoff_min[] = {1, 2, 5, 15};
-          uint32_t wait_min = id(wx_fail) > 0 ? backoff_min[std::min(id(wx_fail), 4) - 1] : 15;
-          if (!id(w_have)) wait_min = std::min<uint32_t>(wait_min, 2);
+          const uint32_t wait_min = ${wx_wait_min};
           bool due = id(wx_last_try) == 0 || millis() - id(wx_last_try) >= wait_min * 60000UL;
           // No Wi-Fi: not a try at all (no backoff step used up); it is asked as soon as Wi-Fi is back
           id(weather_dirty) = wanted && due && ${net_up};
@@ -2662,6 +2694,8 @@ script:
           id(wx_ok) = false;
           id(wx_body) = nullptr;
           id(wx_last_try) = std::max<uint32_t>(millis(), 1);
+          // Stays unless on_response says more; on_error (no connection at all) keeps it too
+          id(wx_why) = "Open-Meteo did not answer";
       - if:
           condition:
             lambda: 'return (strcmp("${demo}", "false") != 0);'
@@ -2733,7 +2767,13 @@ script:
                 on_response:
                   then:
                     - lambda: |-
-                        if (response->status_code == 200 && !body.empty()) { id(wx_body) = &body; return; }
+                        if (response->status_code == 200 && !body.empty()) {
+                          id(wx_body) = &body;
+                          id(wx_why) = "Could not read the answer";   // only seen when parse_weather fails
+                          return;
+                        }
+                        id(wx_why) = response->status_code != 200 ? "Open-Meteo said " + to_string(response->status_code)
+                                                                   : std::string("Answer too big for memory");
                         // Empty body with 200: the reply buffer could not be allocated (http_request.h reads into a
                         // fresh 8 kB buffer and skips the read when that fails)
                         ESP_LOGW("weather", "Open-Meteo answered %d with %u bytes, free internal heap %u, largest block %u",
@@ -2971,6 +3011,46 @@ script:
           }
           const int vw = id(view);
           const bool planes_shown = vw != 1, weather_shown = vw != 0;
+          // No-weather texts (owner's wording, 2026-11-30). Picked here, right before the draw, so the signature
+          // below holds exactly what the screen will say and a new reason or next-try time redraws it (within the gap).
+          if (!id(w_have)) {
+            auto t = id(sntp_time).now();
+            // Next try: last try plus the current wait; the 60 s weather interval asks at the first tick after it
+            std::string at;
+            if (t.is_valid()) {
+              const uint32_t wait_ms = ${wx_wait_min} * 60000UL;
+              const uint32_t gone = id(wx_last_try) == 0 ? wait_ms : millis() - id(wx_last_try);
+              time_t when = t.timestamp + (gone >= wait_ms ? 60 : (wait_ms - gone) / 1000);
+              struct tm lt;
+              localtime_r(&when, &lt);
+              char hhmm[8];
+              snprintf(hhmm, sizeof(hhmm), "%02d:%02d", lt.tm_hour, lt.tm_min);
+              at = hhmm;
+            }
+            if (!(${net_up})) {
+              // Whatever happened before: no Wi-Fi means no weather, and it comes once Wi-Fi is back
+              id(wx_big) = "Waking up";
+              id(wx_icon) = 1;
+              id(wx_small) = "Joining the Wi-Fi, the weather follows in a minute";
+              id(wx_foot) = "joining the Wi-Fi";
+            } else if (id(wx_fail) == 0) {
+              id(wx_big) = "Asking the sky";
+              id(wx_icon) = 1;
+              // "Just restarted" only in the first 10 min after boot and before any weather came; later (weather
+              // first wanted hours after boot, or a new place) it is the neutral line
+              const bool just_booted = id(w_at).empty() && millis() < 600000UL;
+              id(wx_small) = just_booted ? "Just restarted. The forecast is on its way" : "The forecast is on its way";
+              id(wx_foot) = "asking the sky";
+            } else {
+              // A miss or two before any weather came: shy sky. Three misses, or weather that was there and was
+              // lost: coffee break. Without a clock no time is shown, only that the clock is not set.
+              const bool shy = id(wx_fail) < 3 && id(w_at).empty();
+              id(wx_big) = shy ? "The sky is shy" : "Weather is on a coffee break";
+              id(wx_icon) = shy ? 2 : 3;
+              id(wx_small) = id(wx_why) + (at.empty() ? ". Clock not set yet" : (shy ? ". Next try at " : ". Trying again at ") + at);
+              id(wx_foot) = at.empty() ? "trying again soon" : "next try " + at;
+            }
+          }
           // Only what this view shows goes into the signature; the data times are left out on purpose, so a
           // quiet sky never refreshes the e-paper just for the clock (a failed check changes the status instead)
           std::string sig = to_string(vw) + "|" + to_string(id(range_km));
@@ -2984,7 +3064,7 @@ script:
             for (auto &p : id(radar_pts)) sig += "|" + to_string((int) (p[0] * k)) + "," + to_string((int) (p[1] * k));
           }
           if (weather_shown) {
-            sig += "#" + id(place_name_v) + "#" + (id(w_have) ? id(w_sig) : (id(w_at).empty() && id(wx_fail) < 3) ? std::string("first") : std::string(id(wx_fail) >= 3 ? "failed" : id(wx_fail) > 0 ? "missed" : "waiting")) + (id(wx_global) ? "g" : "m");
+            sig += "#" + id(place_name_v) + "#" + (id(w_have) ? id(w_sig) : id(wx_big) + "|" + id(wx_small) + "|" + id(wx_foot)) + (id(wx_global) ? "g" : "m");
           }
           // Battery: the low state and the percent in 5 point steps only, so the level never forces extra refreshes
           if (id(batt_state) == 1) sig += "|batt" + to_string((int) (id(batt_pct) / 5));
