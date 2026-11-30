@@ -38,14 +38,15 @@ substitutions:
   # "dry" = the same with a dry day, "nologo" = the same with an airline that has no logo, to judge those layouts.
   demo: "false"
   orientation: landscape  # landscape or portrait; first-boot default of "Screen orientation" (and the device file's rotation)
-  # Auto view: after the last plane left the radar range (or a key asked for planes), the planes stay this long
-  # before the screen goes back to weather. Planes are checked every 30 s, so a plane grazing the edge of the
-  # range drops in and out of the list; 180 s (6 checks) rides that out, and it equals min_refresh_s, the panel's
-  # own minimum gap, so Auto never costs more refreshes than the normal rule allows.
-  auto_hold_s: "180"
+  # Auto view: after the last plane left the radar range (or a key asked for planes), the screen waits this long
+  # before it goes to weather. During that wait the last plane picture stays (the empty planes view is never
+  # drawn by Auto, see redraw_if_changed), so a plane grazing the edge of the range and coming back costs no
+  # refresh. Planes are checked every 30 s: 120 s (4 checks) rides out a plane missing from up to 3 lists in a row,
+  # and weather comes about 2 to 2.5 min after the sky emptied rather than up to 6 min.
+  auto_hold_s: "120"
   # Works out the view to draw (id(view)) from the chosen one (id(view_set)), "Auto view" and the hold above.
   # One statement block, used wherever the chosen view, the plane list or the time can change it.
-  auto_view_apply: '{ const uint32_t now_ = millis(); if (id(auto_plane_ms) != 0 && now_ - id(auto_plane_ms) >= ${auto_hold_s} * 1000UL) id(auto_plane_ms) = 0; const int v_ = (id(set_auto).state && id(view_set) != 1 && id(auto_plane_ms) == 0) ? 1 : id(view_set); if (v_ != id(view)) { ESP_LOGI("view", "drawing view %d (chosen %d, auto view %s)", v_, id(view_set), id(set_auto).state ? "on" : "off"); id(view) = v_; } }'
+  auto_view_apply: '{ const uint32_t now_ = millis(); if (id(auto_plane_ms) != 0 && now_ - id(auto_plane_ms) >= ${auto_hold_s} * 1000UL) { id(auto_plane_ms) = 0; id(auto_peek) = false; } const int v_ = (id(set_auto).state && id(view_set) != 1 && id(auto_plane_ms) == 0) ? 1 : id(view_set); if (v_ != id(view)) { ESP_LOGI("view", "drawing view %d (chosen %d, auto view %s)", v_, id(view_set), id(set_auto).state ? "on" : "off"); id(view) = v_; } }'
   ink: COLOR_ON
   paper: COLOR_OFF
   # "true" = the first-boot place above is a real place. The gift build sets "false" and leaves the place empty,
@@ -124,6 +125,9 @@ globals:
   - id: auto_plane_ms
     type: uint32_t
     initial_value: "0"
+  - id: auto_peek           # true = the hold was started by a key, so an empty planes view may show (the user asked)
+    type: bool
+    initial_value: "false"
   - id: wx_global           # true = Open-Meteo's own model choice, false = MeteoSwiss
     type: bool
   - id: booted              # settings fire on_value while they restore; ignore those
@@ -1689,7 +1693,7 @@ script:
                 condition:
                   lambda: 'return id(view) == 1;'
                 then:
-                  - lambda: 'id(auto_plane_ms) = std::max<uint32_t>(millis(), 1);'
+                  - lambda: 'id(auto_plane_ms) = std::max<uint32_t>(millis(), 1); id(auto_peek) = true;'
                   - if:
                       condition:
                         lambda: 'return id(view_set) == 1;'
@@ -1699,6 +1703,8 @@ script:
                         # Auto view is showing weather over Planes or Planes and weather: that chosen view, unchanged
                         - script.execute: { id: setting_changed, kind: 8 }
                 else:
+                  # A zoom is a request to see the radar: with Auto view on it may show it empty for auto_hold_s
+                  - lambda: 'if (id(set_auto).state) { id(auto_plane_ms) = std::max<uint32_t>(millis(), 1); id(auto_peek) = true; }'
                   - select.previous: { id: set_range, cycle: false }
   - id: zoom_out
     then:
@@ -1713,7 +1719,7 @@ script:
                 condition:
                   lambda: 'return id(view) == 1;'
                 then:
-                  - lambda: 'id(auto_plane_ms) = std::max<uint32_t>(millis(), 1);'
+                  - lambda: 'id(auto_plane_ms) = std::max<uint32_t>(millis(), 1); id(auto_peek) = true;'
                   - if:
                       condition:
                         lambda: 'return id(view_set) == 1;'
@@ -1723,6 +1729,8 @@ script:
                         # Auto view is showing weather over Planes or Planes and weather: that chosen view, unchanged
                         - script.execute: { id: setting_changed, kind: 8 }
                 else:
+                  # A zoom is a request to see the radar: with Auto view on it may show it empty for auto_hold_s
+                  - lambda: 'if (id(set_auto).state) { id(auto_plane_ms) = std::max<uint32_t>(millis(), 1); id(auto_peek) = true; }'
                   - select.next: { id: set_range, cycle: false }
   - id: next_view
     then:
@@ -1738,12 +1746,12 @@ script:
                 condition:
                   lambda: 'return id(view) == 1 && id(view_set) != 1;'
                 then:
-                  - lambda: 'id(auto_plane_ms) = std::max<uint32_t>(millis(), 1);'
+                  - lambda: 'id(auto_plane_ms) = std::max<uint32_t>(millis(), 1); id(auto_peek) = true;'
                   - script.execute: { id: setting_changed, kind: 8 }
                 else:
                   # From Weather with Auto view on, the next view (Planes and weather) shows for auto_hold_s even
                   # with an empty sky, so the press is seen
-                  - lambda: 'if (id(set_auto).state && id(view_set) == 1) id(auto_plane_ms) = std::max<uint32_t>(millis(), 1);'
+                  - lambda: 'if (id(set_auto).state && id(view_set) == 1) { id(auto_plane_ms) = std::max<uint32_t>(millis(), 1); id(auto_peek) = true; }'
                   - select.next: { id: set_view, cycle: true }
   # Third button held for 10 s (Wi-Fi reset). The device file clears the saved Wi-Fi and restarts; this only
   # puts the note on the screen first, so the person at the frame sees that the hold worked.
@@ -2428,7 +2436,8 @@ script:
           ESP_LOGI("plane", "%s: %d in the air, %d on the ground", (strcmp("${demo}", "false") != 0) ? "demo" : id(plane_src).c_str(), (int) air.size(), ground);
           // Auto view: air holds only planes in the air inside the radar range (parked ones are counted apart),
           // so any entry means planes to show. Decided before fast mode, which reads id(view).
-          if (!air.empty()) id(auto_plane_ms) = std::max<uint32_t>(millis(), 1);
+          // A real plane takes over from a key peek: once it leaves, the empty planes view is held back again
+          if (!air.empty()) { id(auto_plane_ms) = std::max<uint32_t>(millis(), 1); id(auto_peek) = false; }
           ${auto_view_apply}
           // Fast mode: any plane in the air inside the innermost ring, from the same positions as the radar
           {
@@ -2886,6 +2895,14 @@ script:
             id(eink).update();
             return;
           }
+          // Auto view never draws the empty planes view on its own: while the hold runs after the last plane left,
+          // the last picture stays (no refresh at all). A forced redraw (a setting, the end of the night) cannot
+          // wait for the hold, so it ends the hold and draws the weather. A key peek (auto_peek) may show it empty.
+          if (id(set_auto).state && id(view_set) != 1 && id(view) != 1 && id(radar_pts).empty() && !id(auto_peek)) {
+            if (!id(force_redraw)) return;
+            id(auto_plane_ms) = 0;
+            ${auto_view_apply}
+          }
           const int vw = id(view);
           const bool planes_shown = vw != 1, weather_shown = vw != 0;
           // Only what this view shows goes into the signature; the data times are left out on purpose, so a
@@ -2914,11 +2931,10 @@ script:
           // Fast mode (a plane inside the innermost ring, planes on screen) allows a shorter gap
           const uint32_t gap_s = (id(fast_mode) && planes_shown) ? ${fast_refresh_s} : ${min_refresh_s};
           bool gap_done = id(last_refresh_ms) == 0 || now - id(last_refresh_ms) >= gap_s * 1000UL;
-          // Auto view going back to weather is not urgent (only the plane part of urgent changed, and no planes
-          // show any more): it waits for the gap like any other change. Coming back to planes stays urgent.
-          const bool auto_to_wx = vw == 1 && id(view_set) != 1 && id(last_drawn).rfind("1|", 0) != 0;
-          // Other changes wait for the gap; the next check after it redraws them
-          if (!gap_done && !force && (urgent == id(last_urgent) || auto_to_wx)) return;
+          // Other changes wait for the gap; the next check after it redraws them. Auto view going back to weather
+          // counts as urgent (the plane part of urgent changed): the empty planes refresh before it was skipped,
+          // so it is the one refresh for the plane leaving, not an extra one.
+          if (!gap_done && !force && urgent == id(last_urgent)) return;
           id(last_drawn) = sig;
           id(last_urgent) = urgent;
           id(last_refresh_ms) = now == 0 ? 1 : now;
