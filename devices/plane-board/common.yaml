@@ -5,11 +5,13 @@
 #   Planes             = featured plane (the one about to pass over the house, else the nearest) and the radar
 #   Weather            = now, today, next 12 hours, next days (Open-Meteo)
 #   Planes and weather = weather head, next days, a short plane block and the radar
-# Each view works in landscape (800 x 480) and portrait (480 x 800). The device file turns the screen for
-# portrait; the drawing below checks the width and height it gets. Layouts follow mockups/gen.js.
+# Each view works in landscape (800 x 480) and portrait (480 x 800). The "Screen orientation" setting turns the
+# screen at run time (also upside down); the drawing below checks the width and height it gets, never the
+# orientation substitution. Layouts follow mockups/gen.js.
+# "Auto view" on: weather while no plane is in the air inside the radar range, the chosen view while one is.
 #
 # Settings (kept across reboots, change at once): place name, home latitude and longitude, radar range, over
-# the house distance, screen view, weather source. "Find place" looks a name up and fills the first three. The kit shows them on its web page; the substitutions below are
+# the house distance, screen view, auto view, screen orientation, weather source. "Find place" looks a name up and fills the first three. The kit shows them on its web page; the substitutions below are
 # only the values on first boot.
 
 substitutions:
@@ -35,7 +37,15 @@ substitutions:
   # true = feed made-up planes and weather through the same code (emulator only, no network needed).
   # "dry" = the same with a dry day, "nologo" = the same with an airline that has no logo, to judge those layouts.
   demo: "false"
-  orientation: landscape  # landscape or portrait; the device file turns the screen to match
+  orientation: landscape  # landscape or portrait; first-boot default of "Screen orientation" (and the device file's rotation)
+  # Auto view: after the last plane left the radar range (or a key asked for planes), the planes stay this long
+  # before the screen goes back to weather. Planes are checked every 30 s, so a plane grazing the edge of the
+  # range drops in and out of the list; 180 s (6 checks) rides that out, and it equals min_refresh_s, the panel's
+  # own minimum gap, so Auto never costs more refreshes than the normal rule allows.
+  auto_hold_s: "180"
+  # Works out the view to draw (id(view)) from the chosen one (id(view_set)), "Auto view" and the hold above.
+  # One statement block, used wherever the chosen view, the plane list or the time can change it.
+  auto_view_apply: '{ const uint32_t now_ = millis(); if (id(auto_plane_ms) != 0 && now_ - id(auto_plane_ms) >= ${auto_hold_s} * 1000UL) id(auto_plane_ms) = 0; const int v_ = (id(set_auto).state && id(view_set) != 1 && id(auto_plane_ms) == 0) ? 1 : id(view_set); if (v_ != id(view)) { ESP_LOGI("view", "drawing view %d (chosen %d, auto view %s)", v_, id(view_set), id(set_auto).state ? "on" : "off"); id(view) = v_; } }'
   ink: COLOR_ON
   paper: COLOR_OFF
   # "true" = the first-boot place above is a real place. The gift build sets "false" and leaves the place empty,
@@ -103,8 +113,16 @@ globals:
     type: std::string
   - id: geo_hit
     type: bool
-  - id: view                # 0 planes, 1 weather, 2 planes and weather
+  - id: view                # view being drawn: 0 planes, 1 weather, 2 planes and weather (see auto_view_apply)
     type: int
+    initial_value: "0"
+  - id: view_set            # view chosen in "Screen view"; differs from view only while Auto view shows weather
+    type: int
+    initial_value: "0"
+  # Auto view: millis() when a plane in the air was last inside the radar range, or a key asked for planes.
+  # 0 = none within auto_hold_s (cleared then, so a millis() wrap never brings an old value back).
+  - id: auto_plane_ms
+    type: uint32_t
     initial_value: "0"
   - id: wx_global           # true = Open-Meteo's own model choice, false = MeteoSwiss
     type: bool
@@ -422,6 +440,27 @@ switch:
             lambda: 'return id(booted);'
           then:
             - script.execute: night_check
+  # Auto view: weather while no plane is in the air inside the radar range, the chosen "Screen view" while one is
+  # (and for auto_hold_s after). "Screen view" itself is never changed by it. Off by default.
+  - platform: template
+    id: set_auto
+    name: "Auto view"
+    icon: mdi:auto-mode
+    entity_category: config
+    optimistic: true
+    restore_mode: RESTORE_DEFAULT_OFF
+    on_turn_on:
+      - if:
+          condition:
+            lambda: 'return id(booted);'
+          then:
+            - script.execute: { id: setting_changed, kind: 6 }
+    on_turn_off:
+      - if:
+          condition:
+            lambda: 'return id(booted);'
+          then:
+            - script.execute: { id: setting_changed, kind: 6 }
 
 # Sleep and wake times. A time entity gives a real time picker on the settings page.
 # The window may cross midnight (23:00 to 05:00 is the usual case).
@@ -488,6 +527,23 @@ select:
             lambda: 'return id(booted);'
           then:
             - script.execute: { id: setting_changed, kind: 3 }
+  # How the frame stands. Turns the screen at run time (sync_settings), so no new firmware is needed for it.
+  # The order of the options is the rotation: 0, 90, 180, 270 degrees.
+  - platform: template
+    id: set_orient
+    name: "Screen orientation"
+    icon: mdi:screen-rotation
+    entity_category: config
+    options: ["Landscape", "Portrait", "Landscape (upside down)", "Portrait (upside down)"]
+    initial_option: '${ "Portrait" if orientation == "portrait" else "Landscape" }'
+    optimistic: true
+    restore_value: true
+    on_value:
+      - if:
+          condition:
+            lambda: 'return id(booted);'
+          then:
+            - script.execute: { id: setting_changed, kind: 7 }
   - platform: template
     id: set_source
     name: "Weather source"
@@ -1627,12 +1683,21 @@ script:
           condition:
             lambda: 'return !id(btn_woke);'
           then:
-            # The weather view has no radar, so a zoom there would change nothing visible: show the planes instead
+            # The weather view has no radar, so a zoom there would change nothing visible: show the planes instead.
+            # With Auto view on and no plane in range the planes show for auto_hold_s, then the weather comes back.
             - if:
                 condition:
                   lambda: 'return id(view) == 1;'
                 then:
-                  - select.set_index: { id: set_view, index: 0 }
+                  - lambda: 'id(auto_plane_ms) = std::max<uint32_t>(millis(), 1);'
+                  - if:
+                      condition:
+                        lambda: 'return id(view_set) == 1;'
+                      then:
+                        - select.set_index: { id: set_view, index: 0 }
+                      else:
+                        # Auto view is showing weather over Planes or Planes and weather: that chosen view, unchanged
+                        - script.execute: { id: setting_changed, kind: 6 }
                 else:
                   - select.previous: { id: set_range, cycle: false }
   - id: zoom_out
@@ -1642,12 +1707,21 @@ script:
           condition:
             lambda: 'return !id(btn_woke);'
           then:
-            # The weather view has no radar, so a zoom there would change nothing visible: show the planes instead
+            # The weather view has no radar, so a zoom there would change nothing visible: show the planes instead.
+            # With Auto view on and no plane in range the planes show for auto_hold_s, then the weather comes back.
             - if:
                 condition:
                   lambda: 'return id(view) == 1;'
                 then:
-                  - select.set_index: { id: set_view, index: 0 }
+                  - lambda: 'id(auto_plane_ms) = std::max<uint32_t>(millis(), 1);'
+                  - if:
+                      condition:
+                        lambda: 'return id(view_set) == 1;'
+                      then:
+                        - select.set_index: { id: set_view, index: 0 }
+                      else:
+                        # Auto view is showing weather over Planes or Planes and weather: that chosen view, unchanged
+                        - script.execute: { id: setting_changed, kind: 6 }
                 else:
                   - select.next: { id: set_range, cycle: false }
   - id: next_view
@@ -1657,6 +1731,9 @@ script:
           condition:
             lambda: 'return !id(btn_woke);'
           then:
+            # With Auto view on and an empty sky the next view would still be drawn as weather, so the press looks
+            # dead; showing the chosen view for auto_hold_s makes each press visible (no effect with Auto view off)
+            - lambda: 'id(auto_plane_ms) = std::max<uint32_t>(millis(), 1);'
             - select.next: { id: set_view, cycle: true }
   # Third button held for 10 s (Wi-Fi reset). The device file clears the saved Wi-Fi and restarts; this only
   # puts the note on the screen first, so the person at the frame sees that the hold worked.
@@ -1800,7 +1877,22 @@ script:
       - lambda: |-
           static const int ranges[] = {5, 10, 15, 25};
           id(range_km) = ranges[std::min<size_t>(id(set_range).active_index().value_or(0), 3)];
-          id(view) = std::min<size_t>(id(set_view).active_index().value_or(0), 2);
+          id(view_set) = std::min<size_t>(id(set_view).active_index().value_or(0), 2);
+          ${auto_view_apply}
+          // Screen orientation: turn the drawing at run time. Only a change forces a redraw, and the once-only
+          // screens (night, battery empty) are drawn again so they do not stay the old way round.
+          {
+            static const display::DisplayRotation rots[] = {display::DISPLAY_ROTATION_0_DEGREES, display::DISPLAY_ROTATION_90_DEGREES,
+                                                            display::DISPLAY_ROTATION_180_DEGREES, display::DISPLAY_ROTATION_270_DEGREES};
+            const display::DisplayRotation rot = rots[std::min<size_t>(id(set_orient).active_index().value_or(0), 3)];
+            if (id(eink).get_rotation() != rot) {
+              ESP_LOGI("view", "screen orientation %d degrees", (int) rot);
+              id(eink).set_rotation(rot);
+              id(force_redraw) = true;
+              id(night_drawn) = false;
+              id(batt_empty_drawn) = false;
+            }
+          }
           id(wx_global) = id(set_source).active_index().value_or(0) == 1;
           // Place name as typed, with accents folded (the fonts hold only ASCII) and control characters dropped
           {
@@ -1831,7 +1923,8 @@ script:
           if (id(view) != 0) id(wx_seen) = std::max<uint32_t>(millis(), 1);
 
   # A setting changed (web page, button or key): apply it at once.
-  # kind: 0 home location, 1 radar range, 2 over the house distance, 3 screen view, 4 weather source, 5 place name
+  # kind: 0 home location, 1 radar range, 2 over the house distance, 3 screen view, 4 weather source, 5 place name,
+  # 6 auto view (also a key asking for planes while Auto view shows weather), 7 screen orientation
   - id: setting_changed
     mode: queued
     parameters:
@@ -1841,9 +1934,10 @@ script:
       - lambda: |-
           id(force_redraw) = true;
           id(planes_dirty) = kind == 0 || kind == 1 || kind == 2;
-          bool wx_wanted = id(view) != 0 || (id(wx_seen) != 0 && millis() - id(wx_seen) < 3600000UL);
+          // Auto view may switch to weather at any check, so it keeps the weather fresh too
+          bool wx_wanted = id(view) != 0 || id(set_auto).state || (id(wx_seen) != 0 && millis() - id(wx_seen) < 3600000UL);
           bool wx_stale = !id(w_have) || millis() - id(wx_last_try) >= 15 * 60000UL;
-          id(weather_dirty) = wx_wanted && (kind == 0 || kind == 4 || (kind == 3 && wx_stale));
+          id(weather_dirty) = wx_wanted && (kind == 0 || kind == 4 || ((kind == 3 || kind == 6) && wx_stale));
           if (kind == 0) {
             // A home typed or found counts as a real place from now on (the gift build starts without one)
             id(place_ok) = true;
@@ -1861,7 +1955,7 @@ script:
       # lets that second redraw happen, and it is skipped when nothing changed.
       - if:
           condition:
-            lambda: 'return kind == 1 || kind == 3;'
+            lambda: 'return kind == 1 || kind == 3 || kind == 6 || kind == 7;'
           then:
             - script.execute: redraw_if_changed
             - lambda: 'if (id(planes_dirty) || id(weather_dirty)) id(last_refresh_ms) = 0;'
@@ -2121,6 +2215,8 @@ script:
                         then:
                           - lambda: 'id(fail_why) = "No answer from adsb.fi or adsb.lol";'
       - lambda: |-
+          // Auto view: also after a failed check, so the hold ends on time and a dropped plane list means weather
+          ${auto_view_apply}
           if (id(fetch_ok)) {
             id(fail_count) = 0;
             auto t = id(sntp_time).now();
@@ -2319,6 +2415,10 @@ script:
             id(feat_over) = false;
           }
           ESP_LOGI("plane", "%s: %d in the air, %d on the ground", (strcmp("${demo}", "false") != 0) ? "demo" : id(plane_src).c_str(), (int) air.size(), ground);
+          // Auto view: air holds only planes in the air inside the radar range (parked ones are counted apart),
+          // so any entry means planes to show. Decided before fast mode, which reads id(view).
+          if (!air.empty()) id(auto_plane_ms) = std::max<uint32_t>(millis(), 1);
+          ${auto_view_apply}
           // Fast mode: any plane in the air inside the innermost ring, from the same positions as the radar
           {
             const float ring_m = ${ring_step_km} * 1000.0f;
@@ -2468,12 +2568,13 @@ script:
           id(route_cache)[id(route_asked)] = val;
 
   # ---------- weather ----------
-  # Every 15 min, only while a weather view shows or showed in the last hour (no need to ask otherwise)
+  # Every 15 min, only while a weather view shows or showed in the last hour, or Auto view is on (it may switch
+  # to weather at any check, and must not show old weather then)
   - id: fetch_weather_if_due
     then:
       - lambda: |-
           if (id(view) != 0) id(wx_seen) = std::max<uint32_t>(millis(), 1);
-          bool wanted = id(view) != 0 || (id(wx_seen) != 0 && millis() - id(wx_seen) < 3600000UL);
+          bool wanted = id(view) != 0 || id(set_auto).state || (id(wx_seen) != 0 && millis() - id(wx_seen) < 3600000UL);
           bool due = id(wx_last_try) == 0 || millis() - id(wx_last_try) >= 15 * 60000UL;
           id(weather_dirty) = wanted && due;
       - if:
@@ -2802,8 +2903,11 @@ script:
           // Fast mode (a plane inside the innermost ring, planes on screen) allows a shorter gap
           const uint32_t gap_s = (id(fast_mode) && planes_shown) ? ${fast_refresh_s} : ${min_refresh_s};
           bool gap_done = id(last_refresh_ms) == 0 || now - id(last_refresh_ms) >= gap_s * 1000UL;
+          // Auto view going back to weather is not urgent (only the plane part of urgent changed, and no planes
+          // show any more): it waits for the gap like any other change. Coming back to planes stays urgent.
+          const bool auto_to_wx = vw == 1 && id(view_set) != 1 && id(last_drawn).rfind("1|", 0) != 0;
           // Other changes wait for the gap; the next check after it redraws them
-          if (!gap_done && !force && urgent == id(last_urgent)) return;
+          if (!gap_done && !force && (urgent == id(last_urgent) || auto_to_wx)) return;
           id(last_drawn) = sig;
           id(last_urgent) = urgent;
           id(last_refresh_ms) = now == 0 ? 1 : now;

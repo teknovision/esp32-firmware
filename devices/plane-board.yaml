@@ -27,7 +27,8 @@ substitutions:
   # Full e-paper refresh at most every 180 s (Waveshare's advice for this panel), except for a new plane,
   # the OVER banner starting or ending, or a button press.
   min_refresh_s: "180"
-  # landscape or portrait, to match how the frame stands; the screen is turned in software
+  # landscape or portrait: only the first-boot default of the "Screen orientation" setting on the web page,
+  # which turns the screen at run time (also upside down)
   orientation: landscape
 
 packages:
@@ -95,6 +96,8 @@ display:
     # Model 7.50inv2p does partial refresh, which wears the panel less and does not flash black and white on
     # each change.
     model: 7.50inV2p
+    # Rotation until boot ends: the common on_boot (sync_settings) then turns the screen to the saved
+    # "Screen orientation" before anything is drawn.
     rotation: ${ 90 if orientation == "portrait" else 0 }
 
 # The three keys on top of the kit (pins from Seeed's ESPHome guide). Pressed = low, so inverted.
@@ -251,6 +254,8 @@ number:
 switch:
   - id: !extend set_night
     web_server: { sorting_group_id: grp_night, sorting_weight: 1 }
+  - id: !extend set_auto
+    web_server: { sorting_group_id: grp_view, sorting_weight: 2 }
 
 datetime:
   - id: !extend set_sleep
@@ -263,5 +268,7 @@ select:
     web_server: { sorting_group_id: grp_radar, sorting_weight: 1 }
   - id: !extend set_view
     web_server: { sorting_group_id: grp_view, sorting_weight: 1 }
+  - id: !extend set_orient
+    web_server: { sorting_group_id: grp_view, sorting_weight: 3 }
   - id: !extend set_source
     web_server: { sorting_group_id: grp_weather, sorting_weight: 1 }
