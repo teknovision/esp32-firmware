@@ -10,3 +10,29 @@ workers_dev = true
 # developers.cloudflare.com/workers/wrangler/configuration/#automatic-provisioning).
 [[kv_namespaces]]
 binding = "HB"
+
+# Rate limits (developers.cloudflare.com/workers/runtime-apis/bindings/rate-limit/). Counted per Cloudflare
+# location; period must be 10 or 60 s. namespace_id only has to be unique in the account.
+# Per caller IP, for /hb and /status (the status login cannot be guessed fast)
+[[ratelimits]]
+name = "IP_LIMIT"
+namespace_id = "7301"
+  [ratelimits.simple]
+  limit = 10
+  period = 60
+
+# Per board id: one stored report a minute at most (the 5 min floor is checked in KV)
+[[ratelimits]]
+name = "BOARD_LIMIT"
+namespace_id = "7302"
+  [ratelimits.simple]
+  limit = 1
+  period = 60
+
+# All KV writes together
+[[ratelimits]]
+name = "WRITE_LIMIT"
+namespace_id = "7303"
+  [ratelimits.simple]
+  limit = 4
+  period = 60

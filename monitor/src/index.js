@@ -1,13 +1,19 @@
 // Heartbeat monitor for the boards. Two routes, everything else is 404, no CORS headers at all.
 //   POST /hb      a board reports how it is (header X-Board-Key, JSON body, at most 1 KB)
 //   GET  /status  HTML table of the boards (HTTP Basic auth, any user name, password STATUS_PASSWORD)
-// Storage: Workers KV, binding HB. "hb:<id>" holds the latest report of one board, "ids" the list of known ids.
-// KV free plan: 1,000 writes and 100,000 reads a day (developers.cloudflare.com/kv/platform/limits/). One board
-// every 30 min is 48 writes a day; the 5 min floor per board and the cap on ids keep a leaked key from using up
-// the writes or filling the namespace.
+// Storage: Workers KV, binding HB. "hb:<id>" holds the latest report of one board; the board list is a KV list()
+// of that prefix (no shared index key: KV is eventually consistent, developers.cloudflare.com/kv/concepts/how-kv-works/,
+// so a read-modify-write index could lose a board).
+// KV free plan: 1,000 writes, 100,000 reads and 1,000 list requests a day (developers.cloudflare.com/kv/platform/
+// limits/ and /kv/platform/pricing/). One board every 30 min is 48 writes a day.
+// Rate Limiting bindings (developers.cloudflare.com/workers/runtime-apis/bindings/rate-limit/): per caller IP on
+// both routes, per board, and for all writes together. They count per Cloudflare location and only over 10 or 60 s,
+// so they cut bursts; the 5 min floor per board is the KV check below. A strict daily cap would need a Durable
+// Object (same page, "Strict limits"), which the free plan does not include.
 
 const MAX_BODY = 1024;
 const MAX_IDS = 20;
+const LIST_MAX = 50; // /status shows at most this many rows
 const MIN_GAP_MS = 5 * 60 * 1000;
 const QUIET_MS = 2 * 60 * 60 * 1000;
 const ID_RE = /^[a-z0-9-]{1,32}$/;
@@ -29,8 +35,14 @@ export default {
   async fetch(request, env) {
     const url = new URL(request.url);
     try {
-      if (url.pathname === "/hb" && request.method === "POST") return await heartbeat(request, env);
-      if (url.pathname === "/status" && request.method === "GET") return await status(request, env);
+      const route = url.pathname === "/hb" && request.method === "POST" ? "hb" : url.pathname === "/status" && request.method === "GET" ? "st" : "";
+      if (!route) return text(404, "not found");
+      // Per caller IP first, before any secret is compared or KV is touched. The IP is only a counter key here,
+      // never stored.
+      const ip = request.headers.get("CF-Connecting-IP") || "unknown";
+      if (!(await allowed(env.IP_LIMIT, route + ":" + ip))) return text(429, "slow down");
+      if (route === "hb") return await heartbeat(request, env);
+      return await status(request, env);
     } catch (err) {
       // Never echo details to the caller; the log keeps them
       console.error("request failed", url.pathname, err && err.stack ? err.stack : String(err));
@@ -39,6 +51,13 @@ export default {
     return text(404, "not found");
   },
 };
+
+// A missing binding throws (500): failing closed beats running without limits.
+async function allowed(limiter, key) {
+  if (!limiter || typeof limiter.limit !== "function") throw new Error("rate limit binding missing");
+  const { success } = await limiter.limit({ key });
+  return success;
+}
 
 // Constant-time string compare. Both sides are hashed first, so the compare also takes the same time whatever
 // the lengths (timingSafeEqual needs equal lengths and is not constant time across lengths:
@@ -70,19 +89,19 @@ async function heartbeat(request, env) {
   const hb = validate(body);
   if (!hb) return text(400, "bad request");
 
+  // Bursts from one board (limiter, 60 s) and the 5 min floor (KV, may be up to 60 s stale): extra reports are
+  // accepted but not stored
+  if (!(await allowed(env.BOARD_LIMIT, hb.id))) return text(202, "ignored");
   const key = "hb:" + hb.id;
   const now = Date.now();
   const last = await env.HB.get(key, "json");
-  // One write per board per 5 min at most; extra reports are accepted but not stored
   if (last && typeof last.received_at === "number" && now - last.received_at < MIN_GAP_MS) return text(202, "ignored");
-
+  // All writes together, so many fake ids cannot burn the daily KV writes in one go
+  if (!(await allowed(env.WRITE_LIMIT, "writes"))) return text(429, "slow down");
   if (!last) {
-    const ids = (await env.HB.get("ids", "json")) || [];
-    if (!ids.includes(hb.id)) {
-      if (ids.length >= MAX_IDS) return text(403, "too many boards");
-      ids.push(hb.id);
-      await env.HB.put("ids", JSON.stringify(ids));
-    }
+    // A new board: at most MAX_IDS boards, counted from the stored reports themselves
+    const listed = await env.HB.list({ prefix: "hb:", limit: MAX_IDS + 1 });
+    if (listed.keys.length >= MAX_IDS && !listed.keys.some((k) => k.name === key)) return text(403, "too many boards");
   }
   // Country only (no IP address): enough to notice a board that moved or a key used from elsewhere
   const country = String(request.headers.get("CF-IPCountry") || "").replace(/[^A-Z0-9]/g, "").slice(0, 2);
@@ -149,11 +168,13 @@ async function status(request, env) {
     });
   }
 
-  const ids = (await env.HB.get("ids", "json")) || [];
+  // One list per view (free plan: 1,000 list requests a day), then one read per board
+  const listed = await env.HB.list({ prefix: "hb:", limit: LIST_MAX });
   const now = Date.now();
   const rows = [];
-  for (const id of ids.slice(0, MAX_IDS)) {
-    const hb = await env.HB.get("hb:" + id, "json");
+  for (const { name } of listed.keys) {
+    const id = name.slice(3);
+    const hb = await env.HB.get(name, "json");
     if (!hb) continue;
     const age = now - hb.received_at;
     const quiet = age > QUIET_MS;

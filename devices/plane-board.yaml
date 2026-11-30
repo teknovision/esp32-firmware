@@ -33,6 +33,17 @@ substitutions:
   # Heartbeat to the monitor Worker (monitor/ in this repo). Empty = no heartbeat. The key is NOT set here: it comes
   # from the build like web_password (CI secret HB_KEY, "-s hb_key ..."); a build without it sends nothing.
   hb_url: ""
+  # When a heartbeat may run (C++ expression, used by the wait and again right before the request, because a
+  # wait_until that times out still goes on to the next action, core/base_automation.h:535-549 in 2026.9.1):
+  # booted, Wi-Fi up, no plane, weather, route, place or setting script running, and 3 to 18 s after a plane check
+  # (the next 30 s check is then at least 12 s away) or 45 s or more since one (plane checks not running: night,
+  # no place, empty battery).
+  hb_window_ok: >-
+    (id(booted) && wifi::global_wifi_component->is_connected() &&
+    !id(fetch).is_running() && !id(fetch_weather).is_running() && !id(fetch_weather_if_due).is_running() &&
+    !id(setting_changed).is_running() && !id(lookup_route).is_running() && !id(geocode).is_running() &&
+    ([]() { const uint32_t g = id(fetch_last_ms) == 0 ? UINT32_MAX : millis() - id(fetch_last_ms);
+    return (g >= 3000 && g <= 18000) || g >= 45000; })())
 
 packages:
   pull_update: !include ../packages/pull-update.yaml
@@ -193,8 +204,8 @@ script:
   # Heartbeat: board name plus the last 3 MAC bytes, firmware, uptime, last reset reason, weather and plane misses
   # in a row, battery, Wi-Fi signal and free RAM. No place, no Wi-Fi name, no IP address. Every 30 min and 60 s
   # after the first Wi-Fi connect. The request blocks the main loop for up to the 10 s http timeout, so it waits
-  # (up to 60 s, else this round is skipped) for a moment right after a plane check, or for a quiet board, and
-  # never runs while a plane, weather, route or place request runs.
+  # up to 60 s for hb_window_ok (right after a plane check, or a quiet board, nothing else running). The same test
+  # runs again right before the request, so a wait that timed out skips this round.
   - id: heartbeat_soon
     mode: single
     then:
@@ -205,23 +216,20 @@ script:
     then:
       - wait_until:
           condition:
-            lambda: |-
-              if (!id(booted) || !wifi::global_wifi_component->is_connected()) return false;
-              if (id(fetch).is_running() || id(fetch_weather).is_running() || id(fetch_weather_if_due).is_running() ||
-                  id(setting_changed).is_running() || id(lookup_route).is_running() || id(geocode).is_running())
-                return false;
-              // 3 to 18 s after a plane check the next 30 s check is at least 12 s away; 45 s or more means the
-              // plane checks are not running (night, no place, empty battery), so nothing to collide with
-              const uint32_t gone = id(fetch_last_ms) == 0 ? UINT32_MAX : millis() - id(fetch_last_ms);
-              return (gone >= 3000 && gone <= 18000) || gone >= 45000;
+            lambda: 'return ${hb_window_ok};'
           timeout: 60s
       - if:
           condition:
             lambda: |-
-              // No key or no URL in this build: no heartbeat at all (local builds, or before the Worker exists)
+              // No key or no URL in this build: no heartbeat at all (local builds, or before the Worker exists).
+              // Then the full window test again: after a timed-out wait this is what skips the round.
               static const char key[] = "${ hb_key if hb_key is defined else '' }";
-              return key[0] != '\0' && strlen("${hb_url}") > 0 && wifi::global_wifi_component->is_connected() &&
-                     !id(fetch).is_running() && !id(fetch_weather).is_running();
+              if (key[0] == '\0' || strlen("${hb_url}") == 0) return false;
+              if (!(${hb_window_ok})) {
+                ESP_LOGD("heartbeat", "no quiet moment within 60 s, skipped this round");
+                return false;
+              }
+              return true;
           then:
             - http_request.post:
                 url: !lambda 'return std::string("${hb_url}");'
