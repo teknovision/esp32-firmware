@@ -448,7 +448,7 @@ switch:
     icon: mdi:auto-mode
     entity_category: config
     optimistic: true
-    restore_mode: RESTORE_DEFAULT_OFF
+    restore_mode: RESTORE_DEFAULT_ON    # on unless the owner turned it off
     on_turn_on:
       - if:
           condition:
