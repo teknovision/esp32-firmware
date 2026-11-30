@@ -19,6 +19,10 @@ static volatile uint32_t last_edge_us[3] = {0, 0, 0};
 static bool ready = false;
 static bool stable_low[3] = {false, false, false};
 static uint32_t seen_falls[3] = {0, 0, 0};
+// Long hold of KEY1 (Wi-Fi reset): when the settled key went down, and whether this hold already fired
+static const uint32_t HOLD_US = 10000000;   // 10 s
+static uint32_t down_since_us = 0;
+static bool hold_fired = false;
 
 static void IRAM_ATTR isr(void *arg) {
   const int i = (int) (intptr_t) arg;
@@ -47,7 +51,9 @@ inline void setup() {
   ready = true;
 }
 
-// Called every 20 ms. Returns a bit per key that was pressed since the last call.
+// Called every 20 ms. Returns a bit per key that was pressed since the last call (bits 0 to 2), and bit 3 once
+// per hold when KEY1 has been held down for 10 s. The press itself still fires when the key goes down, so a long
+// hold also zooms in once first (kept: firing zoom on release would make every normal press feel late).
 // A key is only looked at once it has had no edge for 30 ms (bounce settled). Then: down and not down before =
 // press; up, not down before, but new falling edges = a press and release that happened while the loop was busy.
 // Release (down before, up now) and a held key count nothing.
@@ -59,8 +65,17 @@ inline uint8_t tick() {
     if ((uint32_t) (now - last_edge_us[i]) <= 30000) continue;
     const uint32_t f = falls[i];
     const bool low = gpio_get_level(PINS[i]) == 0;
-    if (low && !stable_low[i]) pressed |= 1 << i;
-    else if (!low && !stable_low[i] && f != seen_falls[i]) pressed |= 1 << i;
+    if (low && !stable_low[i]) {
+      pressed |= 1 << i;
+      if (i == 0) { down_since_us = now; hold_fired = false; }
+    } else if (!low && !stable_low[i] && f != seen_falls[i]) {
+      pressed |= 1 << i;
+    }
+    // A hold is the settled key staying down; any release (or bounce, which skips this key above) ends it
+    if (i == 0 && low && stable_low[i] && !hold_fired && (uint32_t) (now - down_since_us) >= HOLD_US) {
+      hold_fired = true;
+      pressed |= 1 << 3;
+    }
     stable_low[i] = low;
     seen_falls[i] = f;
   }

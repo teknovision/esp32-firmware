@@ -63,7 +63,7 @@ substitutions:
   wx_wait_min: "([]() -> uint32_t { static const uint32_t b[] = {1, 2, 5, 15}; uint32_t w = id(wx_fail) > 0 ? b[std::min(id(wx_fail), 4) - 1] : 15; return id(w_have) ? w : std::min<uint32_t>(w, 2); })()"
   net_up: "(strcmp(\"${demo}\", \"false\") != 0 || wifi::global_wifi_component->is_connected())"
   # "true" = after 10 min without Wi-Fi, show a calm "No Wi-Fi" screen that tells how to start setup again
-  # (hold the third button). Only for builds that have that button hold; others keep the small note.
+  # (hold the first button). Only for builds that have that button hold; others keep the small note.
   nowifi_screen: "false"
   # Emulator only: a band of this many pixels at the bottom of the window holds clickable copies of the kit's
   # buttons. The drawing below treats the screen as the window minus this band. Real devices keep 0 and no band.
@@ -333,6 +333,8 @@ globals:
     initial_value: "false"
   - id: setup_qr            # the text in the QR code on the setup screens
     type: std::string
+  - id: setup_saved         # a home Wi-Fi is saved: the setup screen then speaks of a new Wi-Fi (moved, new router)
+    type: bool
   - id: setup_ssid          # setup hotspot name, shown as text next to the code
     type: std::string
   - id: setup_ip            # the board's own address for the place screen
@@ -340,7 +342,7 @@ globals:
   - id: wifi_lost_ms        # millis() when the Wi-Fi went away, 0 = connected
     type: uint32_t
     initial_value: "0"
-  - id: wifi_reset_note     # true while the "Wi-Fi reset. Restarting." screen shows (third button held 10 s)
+  - id: wifi_reset_note     # true while the "Wi-Fi forgotten" screen shows (first button held 10 s)
     type: bool
   # True once a real place is known (found by "Find place" or typed latitude and longitude). Kept across reboots.
   # This, not 0,0 coordinates, decides whether a place is set.
@@ -813,11 +815,30 @@ display:
 
       // Battery empty: one calm message over the whole screen. E-paper keeps its last picture without power,
       // so old planes or weather must not stay on the wall looking live.
-      // Wi-Fi reset by a long hold of the third button: say so before the board restarts into setup
+      // Wi-Fi reset by a long hold of the first button: say so, with what comes next, before the board restarts
+      // into setup. Lines are cut to the panel width (both orientations).
       if (id(wifi_reset_note)) {
         int cx = SW / 2, cy = SH / 2;
-        it.print(cx, cy - 10, id(f_mid), ink, TextAlign::BOTTOM_CENTER, "Wi-Fi reset.");
-        it.print(cx, cy + 6, id(f_small), ink, TextAlign::TOP_CENTER, "Restarting.");
+        const int mw = SW - 60;
+        it.print(cx, cy - 60, id(f_mid), ink, TextAlign::BOTTOM_CENTER, "Wi-Fi forgotten.");
+        it.print(cx, cy - 44, id(f_small), ink, TextAlign::TOP_CENTER, "Restarting into setup...");
+        const std::string hs = id(setup_ssid).empty() ? std::string("the setup hotspot") : id(setup_ssid);
+        const std::string steps[3] = {"1  Scan the code that appears, or join " + hs + " (no password).",
+                                      "2  Pick the new Wi-Fi and type its password.",
+                                      "3  Wait for the planes to come back."};
+        int y = cy + 4;
+        for (auto st : steps) {
+          // fit() is defined further down; this screen returns before it, so cut here the same way
+          int x1, y1, w, h;
+          it.get_text_bounds(0, 0, st.c_str(), id(f_small), TextAlign::TOP_LEFT, &x1, &y1, &w, &h);
+          while (w > mw && st.size() > 3) {
+            st.resize(st.size() - 3);
+            st += "..";
+            it.get_text_bounds(0, 0, st.c_str(), id(f_small), TextAlign::TOP_LEFT, &x1, &y1, &w, &h);
+          }
+          it.print(cx, y, id(f_small), ink, TextAlign::TOP_CENTER, st.c_str());
+          y += 30;
+        }
         return;
       }
       if (id(batt_state) == 2) {
@@ -935,15 +956,20 @@ display:
       };
       if (id(setup_state) == 2) {
         // ---- Wi-Fi setup: a code that joins the phone to the setup hotspot, the name as text, three steps ----
+        // With a Wi-Fi already saved the hotspot opened because that Wi-Fi was gone for wifi_ap_timeout (or the
+        // first button was held 10 s): say why one would join it.
+        const std::string pick_text = id(setup_saved) ? "A page opens. Pick the new Wi-Fi and type its password."
+                                                      : "A page opens. Pick your Wi-Fi and type its password.";
+        const std::string join_text = id(setup_saved) ? "Moved house or new router? Join this Wi-Fi:" : "No camera? Join this Wi-Fi:";
         if (!portrait) {
           it.print(30, 20, id(f_big), ink, "Wi-Fi setup");
           qr_box(20, 80, 380);
           int y = 90;
           y = step(420, y, 360, "1", "Scan the code with your phone camera.");
-          y = step(420, y, 360, "2", "A page opens. Pick your Wi-Fi and type its password.");
+          y = step(420, y, 360, "2", pick_text);
           y = step(420, y, 360, "3", "Wait for this screen to change.");
           it.line(420, y + 4, 780, y + 4, ink);
-          it.print(420, y + 16, id(f_small), ink, "No camera? Join this Wi-Fi:");
+          it.print(420, y + 16, id(f_small), ink, fit(join_text, id(f_small), 360).c_str());
           it.print(420, y + 42, id(f_mid), ink, fit(id(setup_ssid), id(f_mid), 360).c_str());
           open_hint(420, y + 90, 360);
         } else {
@@ -951,10 +977,10 @@ display:
           qr_box(40, 80, 400);
           int y = 500;
           y = step(30, y, 420, "1", "Scan the code with your phone camera.");
-          y = step(30, y, 420, "2", "A page opens. Pick your Wi-Fi and type its password.");
+          y = step(30, y, 420, "2", pick_text);
           y = step(30, y, 420, "3", "Wait for this screen to change.");
           it.line(30, y + 4, 450, y + 4, ink);
-          it.print(30, y + 16, id(f_small), ink, "No camera? Join this Wi-Fi:");
+          it.print(30, y + 16, id(f_small), ink, fit(join_text, id(f_small), 420).c_str());
           it.print(30, y + 42, id(f_mid), ink, fit(id(setup_ssid), id(f_mid), 420).c_str());
           open_hint(30, y + 90, 420);
         }
@@ -995,7 +1021,7 @@ display:
           y += 28;
         }
         y += 22;
-        for (auto &l : wrap("New router? Hold the third button for 10 seconds.", id(f_small_bold), W - 80)) {
+        for (auto &l : wrap("New router? Hold the first button for 10 seconds.", id(f_small_bold), W - 80)) {
           it.print(W / 2, y, id(f_small_bold), ink, TextAlign::TOP_CENTER, l.c_str());
           y += 28;
         }
@@ -1908,7 +1934,9 @@ script:
           int st = 0;
           // The Wi-Fi code only while the hotspot is really up. A set up board whose Wi-Fi stays gone gets the calm
           // screen instead: its hotspot stays off (no code and no password on the wall for anyone to read).
-          if (!wifi_ok) st = (ap_on && (!saved || long_down)) ? 2 : (long_down && ${nowifi_screen}) ? 4 : 1;
+          // The setup screen whenever the setup hotspot is really up (first setup, saved Wi-Fi gone for
+          // wifi_ap_timeout, or a Wi-Fi reset), so the wall says how to join it; it ends as soon as Wi-Fi connects.
+          if (!wifi_ok) st = ap_on ? 2 : (long_down && ${nowifi_screen}) ? 4 : 1;
           else if (!id(place_ok) || no_place) st = 3;
           // Wi-Fi QR text as described at github.com/zxing/zxing/wiki/Barcode-Contents: \ ; , : and " get a backslash
           auto esc = [](const std::string &in) {
@@ -1936,6 +1964,8 @@ script:
                              (id(fetch_last_ms) == 0 || millis() - id(fetch_last_ms) >= 30000UL);
           id(net_was_up) = wifi_ok;
           if (id(net_catch_up)) ESP_LOGI("plane", "Wi-Fi up: first checks now");
+          if (saved != id(setup_saved) && st == 2) id(force_redraw) = true;
+          id(setup_saved) = saved;
           id(setup_ssid) = ssid.substr(0, 32);
           id(setup_ip) = ip.substr(0, 40);
           id(setup_prev) = id(setup_state);
@@ -3000,7 +3030,7 @@ script:
           }
           // Setup screens: redraw when the screen or its code changes, at once
           if (id(setup_state) >= 2) {
-            std::string ssig = "setup|" + to_string(id(setup_state)) + "|" + id(setup_qr) + "|" + id(setup_ssid);
+            std::string ssig = "setup|" + to_string(id(setup_state)) + "|" + id(setup_qr) + "|" + id(setup_ssid) + (id(setup_saved) ? "|saved" : "");
             if (ssig == id(last_drawn) && !id(force_redraw)) return;
             id(last_drawn) = ssig;
             id(force_redraw) = false;

@@ -102,6 +102,8 @@ display:
 
 # The three keys on top of the kit (pins from Seeed's ESPHome guide). Pressed = low, so inverted.
 # KEY1 zoom in, KEY2 zoom out, KEY3 next view (planes, weather, planes and weather).
+# KEY1 held 10 s: Wi-Fi reset (forget the saved Wi-Fi, restart into the setup hotspot). KEY1, not KEY3: KEY3 sits
+# next to the kit's RESET button, which the firmware cannot read anyway.
 # Our own interrupt counter in plane-board/keys.h, so a press made while a fetch blocks the board is not lost
 # (ESPHome's gpio binary_sensor dropped those). Presses are acted on within 20 ms, or right after a fetch ends.
 # Battery, as in Seeed's ESPHome guide for this kit: GPIO6 switches the measuring divider on, GPIO1 reads half
@@ -152,6 +154,40 @@ sensor:
     on_value:
       - script.execute: { id: battery_update, pct: !lambda 'return x;' }
 
+script:
+  # Wi-Fi reset (KEY1 held 10 s): show the note, let the e-paper finish, forget only the saved Wi-Fi, restart.
+  # With no Wi-Fi saved the next boot opens the setup hotspot at once and shows the setup screen. Place and every
+  # other setting stay (they live under their own keys).
+  - id: wifi_reset
+    mode: single
+    then:
+      - logger.log: { level: WARN, format: "Wi-Fi reset requested (first button held 10 s)" }
+      - script.execute: wifi_reset_show
+      # The panel needs a few seconds per refresh; the restart must not cut it
+      - delay: 8s
+      - lambda: |-
+          // The captive portal saves the network with save_wifi_sta() into pref_, made in WiFiComponent::start()
+          // under the fixed key 88491487 when no network is in the yaml (esphome/components/wifi/wifi_component.cpp
+          // :665-667 in 2026.9.1). Saving "" there would not help: start() loads it and set_sta() counts a blank
+          // network, so has_sta() stays true and the hotspot waits. A 1 byte record under the same key fails the
+          // size check on the next load (esp32/preferences.cpp:117-119; the key is the type only, :182-187), so the
+          // board boots with no network. Only this key is touched; a new Wi-Fi from setup overwrites it.
+          auto pref = global_preferences->make_preference<uint8_t>(88491487UL, true);
+          uint8_t blank = 0;
+          pref.save(&blank);
+          global_preferences->sync();
+          App.safe_reboot();
+  # Firmware check when Wi-Fi comes up. The update entity checks at boot only if Wi-Fi is up within 60 s
+  # (http_request_update.cpp:36-52 in 2026.9.1: 6 tries 10 s apart), then every 6 h, so a board set up through the
+  # hotspot or back from a long outage would wait hours. 15 s later, so it does not overlap the first plane and
+  # weather checks. Auto update decides as always whether to install (pull-update.yaml on_update_available).
+  - id: update_check_soon
+    mode: single
+    then:
+      - delay: 15s
+      - logger.log: "Wi-Fi is up: checking for new firmware"
+      - update.check: firmware_update
+
 interval:
   - interval: 20ms
     then:
@@ -163,16 +199,30 @@ interval:
           if (p & 1) id(zoom_in).execute();
           if (p & 2) id(zoom_out).execute();
           if (p & 4) id(next_view).execute();
+          if ((p & 8) && !id(wifi_reset).is_running()) id(wifi_reset).execute();
   # Network state for the screen. The Wi-Fi setup screen (QR code for the open hotspot, its name, "no password"
   # and http://192.168.4.1) shows only while no Wi-Fi is saved and the hotspot is up, which is the first setup.
-  # A set up board whose Wi-Fi is down only gets the small "No Wi-Fi" note, even after the hotspot opens again
-  # (wifi_ap_timeout), so the wall never invites passers-by to reconfigure it.
+  # A set up board whose Wi-Fi is down gets the small "No Wi-Fi" note until the hotspot opens (wifi_ap_timeout,
+  # 10 min), then the full setup screen, so the board can be moved to a new Wi-Fi without a cable (owner, 30 Nov).
   - interval: 2s
     then:
+      - lambda: |-
+          // Firmware check on Wi-Fi up: the first connect after boot once the built-in 60 s boot check is over
+          // (else both would ask), and any reconnect after an outage of 10 min or more.
+          static bool was_up = false, ever_up = false;
+          static uint32_t down_ms = 0;
+          const bool up = wifi::global_wifi_component->is_connected();
+          if (up && !was_up) {
+            const bool due = ever_up ? (down_ms != 0 && millis() - down_ms >= 600000UL) : millis() > 65000UL;
+            if (due && id(booted)) id(update_check_soon).execute();
+            ever_up = true;
+          }
+          if (!up && was_up) down_ms = std::max<uint32_t>(millis(), 1);
+          was_up = up;
       - script.execute:
           id: setup_update
           wifi_ok: !lambda 'return wifi::global_wifi_component->is_connected();'
-          ap_on: !lambda 'return wifi::global_wifi_component->is_ap_active() && !wifi::global_wifi_component->has_sta();'
+          ap_on: !lambda 'return wifi::global_wifi_component->is_ap_active();'
           # has_sta() is true once a home Wi-Fi was saved through the setup page
           saved: !lambda 'return wifi::global_wifi_component->has_sta();'
           ssid: "${name}-setup"   # the hotspot name runtime-wifi.yaml gives it
