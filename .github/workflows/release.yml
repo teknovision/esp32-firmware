@@ -331,7 +331,7 @@ jobs:
       id-token: write
     environment:
       name: github-pages
-      url: ${{ steps.deployment.outputs.page_url }}
+      url: ${{ steps.deployment.outputs.page_url || steps.deployment_retry.outputs.page_url }}
     steps:
       - name: Collect all devices
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
@@ -348,6 +348,20 @@ jobs:
         with:
           path: site/
 
+      # deploy-pages sometimes looks for the artifact before GitHub lists it ("No artifacts named github-pages
+      # were found", actions/deploy-pages#458, open; seen here 25 Nov and 30 Nov 2026). A re-run of the job does
+      # not help: it uploads a second artifact and then fails on "Multiple artifacts". So: try, wait, try again,
+      # in the same job, with the same single artifact.
       - name: Deploy to GitHub Pages
         id: deployment
+        continue-on-error: true
+        uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346 # v5.0.1
+
+      - name: Wait before the second try
+        if: steps.deployment.outcome == 'failure'
+        run: sleep 45
+
+      - name: Deploy to GitHub Pages (second try)
+        id: deployment_retry
+        if: steps.deployment.outcome == 'failure'
         uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346 # v5.0.1
