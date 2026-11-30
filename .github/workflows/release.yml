@@ -2,11 +2,14 @@
 #   https://<owner>.github.io/<repo>/firmware/<device>/manifest.json  (+ the .ota.bin next to it)
 # Devices poll that manifest and install a build whose version differs from their own, unless it is older
 # (downgrade protection). The version is derived from the tag: v2026.11.25-1 becomes 2026.11.25.1.
-# Three secrets are used, only in the build job:
+# Four secrets are used, only in the build job:
 #   OTA_SIGNING_KEY: the private ecdsa_v1 OTA signing key (PEM) for the original-ESP32 devices (room-light).
 #   OTA_SIGNING_KEY_RSA: the private rsa3072 OTA signing key (PEM) for the ESP32-S3 devices (plane-board).
 #   Each device job writes only the key its device needs, and deletes it after the build. Every build is checked
 #   against the committed public key of its scheme (ota-public-key.pub or ota-public-key-rsa3072.pub).
+#   HB_KEY: plane board only, the heartbeat key the firmware sends to the monitor Worker (16 to 64 letters or
+#     digits, the same value as the Worker secret BOARD_KEY). Public in the firmware, write-only. Optional: without
+#     it the plane board is built with no heartbeat. A blank substitution line is skipped by build-action.
 #   WEB_PASSWORD: the device web page password (16 to 64 letters or digits). It is compiled into the public
 #   firmware file, so it only keeps out casual LAN users and websites.
 # Wi-Fi and Hue settings are still entered on the device, never built in.
@@ -125,6 +128,22 @@ jobs:
             exit 1
           fi
 
+      # Plane board only: the heartbeat key (monitor/ Worker). It is compiled into the public firmware like the
+      # web password, so the same character rule applies. Missing = the firmware is built without a heartbeat.
+      - name: Check the heartbeat key secret
+        if: matrix.device == 'plane-board'
+        env:
+          HB_KEY: ${{ secrets.HB_KEY }}
+        run: |
+          if [ -z "${HB_KEY:-}" ]; then
+            echo "::warning::The GitHub secret HB_KEY is empty or missing: this plane board firmware sends no heartbeat."
+            exit 0
+          fi
+          if ! [[ "$HB_KEY" =~ ^[A-Za-z0-9]{16,64}$ ]]; then
+            echo "::error::The GitHub secret HB_KEY must be 16 to 64 letters or digits (A-Z, a-z, 0-9), nothing else."
+            exit 1
+          fi
+
       # Build the tag, never the branch. Needed before the key table below, which reads devices/<device>.yaml.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -199,6 +218,7 @@ jobs:
           substitutions: |
             fw_version=${{ needs.prepare.outputs.fw_version }}
             web_password=${{ secrets.WEB_PASSWORD }}
+            ${{ (matrix.device == 'plane-board' && secrets.HB_KEY != '') && format('hb_key={0}', secrets.HB_KEY) || '' }}
 
       # The build was the last use of the private key.
       - name: Delete the OTA signing key

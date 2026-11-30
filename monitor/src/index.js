@@ -1,0 +1,208 @@
+// Heartbeat monitor for the boards. Two routes, everything else is 404, no CORS headers at all.
+//   POST /hb      a board reports how it is (header X-Board-Key, JSON body, at most 1 KB)
+//   GET  /status  HTML table of the boards (HTTP Basic auth, any user name, password STATUS_PASSWORD)
+// Storage: Workers KV, binding HB. "hb:<id>" holds the latest report of one board, "ids" the list of known ids.
+// KV free plan: 1,000 writes and 100,000 reads a day (developers.cloudflare.com/kv/platform/limits/). One board
+// every 30 min is 48 writes a day; the 5 min floor per board and the cap on ids keep a leaked key from using up
+// the writes or filling the namespace.
+
+const MAX_BODY = 1024;
+const MAX_IDS = 20;
+const MIN_GAP_MS = 5 * 60 * 1000;
+const QUIET_MS = 2 * 60 * 60 * 1000;
+const ID_RE = /^[a-z0-9-]{1,32}$/;
+const FW_RE = /^[0-9A-Za-z.+_-]{1,32}$/;
+const RESET_RE = /^[A-Za-z_]{1,24}$/;
+
+// The fields a board may send, with the allowed range. A number outside it is clamped; anything else is a 400.
+const NUMS = {
+  up_s: [0, 1e9],
+  wx_fail: [0, 1e6],
+  pl_fail: [0, 1e6],
+  batt: [-1, 100], // -1 = no reading
+  rssi: [-127, 0],
+  heap: [0, 1e8],
+};
+const FIELDS = new Set(["id", "fw", "reset", ...Object.keys(NUMS)]);
+
+export default {
+  async fetch(request, env) {
+    const url = new URL(request.url);
+    try {
+      if (url.pathname === "/hb" && request.method === "POST") return await heartbeat(request, env);
+      if (url.pathname === "/status" && request.method === "GET") return await status(request, env);
+    } catch (err) {
+      // Never echo details to the caller; the log keeps them
+      console.error("request failed", url.pathname, err && err.stack ? err.stack : String(err));
+      return text(500, "error");
+    }
+    return text(404, "not found");
+  },
+};
+
+// Constant-time string compare. Both sides are hashed first, so the compare also takes the same time whatever
+// the lengths (timingSafeEqual needs equal lengths and is not constant time across lengths:
+// developers.cloudflare.com/workers/examples/protect-against-timing-attacks/).
+async function sameSecret(given, secret) {
+  if (typeof secret !== "string" || secret.length === 0) return false; // secret not set: nobody gets in
+  const enc = new TextEncoder();
+  const [a, b] = await Promise.all([
+    crypto.subtle.digest("SHA-256", enc.encode(String(given))),
+    crypto.subtle.digest("SHA-256", enc.encode(secret)),
+  ]);
+  return crypto.subtle.timingSafeEqual(a, b);
+}
+
+async function heartbeat(request, env) {
+  if (!(await sameSecret(request.headers.get("X-Board-Key") || "", env.BOARD_KEY))) return text(401, "unauthorized");
+
+  const declared = Number(request.headers.get("Content-Length") || "0");
+  if (!Number.isFinite(declared) || declared > MAX_BODY) return text(400, "bad request");
+  const raw = await readCapped(request, MAX_BODY);
+  if (raw === null) return text(400, "bad request");
+
+  let body;
+  try {
+    body = JSON.parse(raw);
+  } catch {
+    return text(400, "bad request");
+  }
+  const hb = validate(body);
+  if (!hb) return text(400, "bad request");
+
+  const key = "hb:" + hb.id;
+  const now = Date.now();
+  const last = await env.HB.get(key, "json");
+  // One write per board per 5 min at most; extra reports are accepted but not stored
+  if (last && typeof last.received_at === "number" && now - last.received_at < MIN_GAP_MS) return text(202, "ignored");
+
+  if (!last) {
+    const ids = (await env.HB.get("ids", "json")) || [];
+    if (!ids.includes(hb.id)) {
+      if (ids.length >= MAX_IDS) return text(403, "too many boards");
+      ids.push(hb.id);
+      await env.HB.put("ids", JSON.stringify(ids));
+    }
+  }
+  // Country only (no IP address): enough to notice a board that moved or a key used from elsewhere
+  const country = String(request.headers.get("CF-IPCountry") || "").replace(/[^A-Z0-9]/g, "").slice(0, 2);
+  await env.HB.put(key, JSON.stringify({ ...hb, received_at: now, country }));
+  return text(204, "");
+}
+
+// Reads the body but stops at max bytes, so a chunked body without Content-Length cannot be large. null = too big.
+async function readCapped(request, max) {
+  if (!request.body) return "";
+  const reader = request.body.getReader();
+  const parts = [];
+  let size = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    size += value.byteLength;
+    if (size > max) {
+      await reader.cancel();
+      return null;
+    }
+    parts.push(value);
+  }
+  const all = new Uint8Array(size);
+  let at = 0;
+  for (const p of parts) {
+    all.set(p, at);
+    at += p.byteLength;
+  }
+  return new TextDecoder().decode(all);
+}
+
+// Returns a clean copy of a valid report, or null. Unknown fields, missing fields and wrong types are rejected.
+function validate(b) {
+  if (b === null || typeof b !== "object" || Array.isArray(b)) return null;
+  for (const k of Object.keys(b)) if (!FIELDS.has(k)) return null;
+  if (typeof b.id !== "string" || !ID_RE.test(b.id)) return null;
+  if (typeof b.fw !== "string" || !FW_RE.test(b.fw)) return null;
+  if (typeof b.reset !== "string" || !RESET_RE.test(b.reset)) return null;
+  const out = { id: b.id, fw: b.fw, reset: b.reset };
+  for (const [k, [lo, hi]] of Object.entries(NUMS)) {
+    const v = b[k];
+    if (typeof v !== "number" || !Number.isFinite(v)) return null;
+    out[k] = Math.round(Math.min(hi, Math.max(lo, v)));
+  }
+  return out;
+}
+
+async function status(request, env) {
+  const auth = request.headers.get("Authorization") || "";
+  let pass = "";
+  if (auth.startsWith("Basic ")) {
+    try {
+      const plain = atob(auth.slice(6).trim());
+      pass = plain.slice(plain.indexOf(":") + 1);
+    } catch {
+      pass = "";
+    }
+  }
+  if (!(await sameSecret(pass, env.STATUS_PASSWORD))) {
+    return new Response("login needed", {
+      status: 401,
+      headers: { ...SAFE_HEADERS, "Content-Type": "text/plain; charset=utf-8", "WWW-Authenticate": 'Basic realm="boards", charset="UTF-8"' },
+    });
+  }
+
+  const ids = (await env.HB.get("ids", "json")) || [];
+  const now = Date.now();
+  const rows = [];
+  for (const id of ids.slice(0, MAX_IDS)) {
+    const hb = await env.HB.get("hb:" + id, "json");
+    if (!hb) continue;
+    const age = now - hb.received_at;
+    const quiet = age > QUIET_MS;
+    rows.push(
+      `<tr${quiet ? ' class="quiet"' : ""}><td>${esc(id)}${quiet ? " <b>quiet</b>" : ""}</td>` +
+        `<td>${esc(new Date(hb.received_at).toISOString().replace("T", " ").slice(0, 16))} UTC</td><td>${esc(ago(age))}</td>` +
+        `<td>${esc(hb.fw)}</td><td>${esc(ago(hb.up_s * 1000))}</td><td>${esc(hb.reset)}</td>` +
+        `<td>${hb.wx_fail}</td><td>${hb.pl_fail}</td><td>${hb.batt < 0 ? "-" : hb.batt + " %"}</td>` +
+        `<td>${hb.rssi} dBm</td><td>${Math.round(hb.heap / 1024)} KB</td><td>${esc(hb.country)}</td></tr>`,
+    );
+  }
+  const html =
+    `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width">` +
+    `<title>Boards</title><style>body{font:14px system-ui,sans-serif;margin:1em}table{border-collapse:collapse}` +
+    `td,th{border:1px solid #ccc;padding:4px 8px;text-align:left}tr.quiet td{background:#fdd}tr.quiet b{color:#b00}</style>` +
+    `</head><body><h1>Boards</h1><table><tr><th>Board</th><th>Last seen</th><th>Age</th><th>Firmware</th><th>Up</th>` +
+    `<th>Last reset</th><th>Weather misses</th><th>Plane misses</th><th>Battery</th><th>Wi-Fi</th><th>Free RAM</th>` +
+    `<th>Country</th></tr>${rows.join("") || '<tr><td colspan="12">No board has reported yet</td></tr>'}</table>` +
+    `<p>Quiet = no report for more than 2 hours. Boards report every 30 minutes.</p></body></html>`;
+  return new Response(html, {
+    status: 200,
+    headers: {
+      ...SAFE_HEADERS,
+      "Content-Type": "text/html; charset=utf-8",
+      "Content-Security-Policy": "default-src 'none'; style-src 'unsafe-inline'; frame-ancestors 'none'",
+    },
+  });
+}
+
+// No caching anywhere (the page holds board data), no sniffing, no referrer, no framing
+const SAFE_HEADERS = {
+  "Cache-Control": "no-store",
+  "X-Content-Type-Options": "nosniff",
+  "Referrer-Policy": "no-referrer",
+  "X-Frame-Options": "DENY",
+};
+
+function text(code, msg) {
+  return new Response(code === 204 ? null : msg, { status: code, headers: { ...SAFE_HEADERS, "Content-Type": "text/plain; charset=utf-8" } });
+}
+
+function ago(ms) {
+  const m = Math.max(0, Math.floor(ms / 60000));
+  if (m < 60) return m + " min";
+  const h = Math.floor(m / 60);
+  if (h < 48) return h + " h " + (m % 60) + " min";
+  return Math.floor(h / 24) + " d " + (h % 24) + " h";
+}
+
+function esc(s) {
+  return String(s).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
+}

@@ -30,6 +30,9 @@ substitutions:
   # landscape or portrait: only the first-boot default of the "Screen orientation" setting on the web page,
   # which turns the screen at run time (also upside down)
   orientation: landscape
+  # Heartbeat to the monitor Worker (monitor/ in this repo). Empty = no heartbeat. The key is NOT set here: it comes
+  # from the build like web_password (CI secret HB_KEY, "-s hb_key ..."); a build without it sends nothing.
+  hb_url: ""
 
 packages:
   pull_update: !include ../packages/pull-update.yaml
@@ -187,6 +190,77 @@ script:
       - delay: 15s
       - logger.log: "Wi-Fi is up: checking for new firmware"
       - update.check: firmware_update
+  # Heartbeat: board name plus the last 3 MAC bytes, firmware, uptime, last reset reason, weather and plane misses
+  # in a row, battery, Wi-Fi signal and free RAM. No place, no Wi-Fi name, no IP address. Every 30 min and 60 s
+  # after the first Wi-Fi connect. The request blocks the main loop for up to the 10 s http timeout, so it waits
+  # (up to 60 s, else this round is skipped) for a moment right after a plane check, or for a quiet board, and
+  # never runs while a plane, weather, route or place request runs.
+  - id: heartbeat_soon
+    mode: single
+    then:
+      - delay: 60s
+      - script.execute: heartbeat
+  - id: heartbeat
+    mode: single
+    then:
+      - wait_until:
+          condition:
+            lambda: |-
+              if (!id(booted) || !wifi::global_wifi_component->is_connected()) return false;
+              if (id(fetch).is_running() || id(fetch_weather).is_running() || id(fetch_weather_if_due).is_running() ||
+                  id(setting_changed).is_running() || id(lookup_route).is_running() || id(geocode).is_running())
+                return false;
+              // 3 to 18 s after a plane check the next 30 s check is at least 12 s away; 45 s or more means the
+              // plane checks are not running (night, no place, empty battery), so nothing to collide with
+              const uint32_t gone = id(fetch_last_ms) == 0 ? UINT32_MAX : millis() - id(fetch_last_ms);
+              return (gone >= 3000 && gone <= 18000) || gone >= 45000;
+          timeout: 60s
+      - if:
+          condition:
+            lambda: |-
+              // No key or no URL in this build: no heartbeat at all (local builds, or before the Worker exists)
+              static const char key[] = "${ hb_key if hb_key is defined else '' }";
+              return key[0] != '\0' && strlen("${hb_url}") > 0 && wifi::global_wifi_component->is_connected() &&
+                     !id(fetch).is_running() && !id(fetch_weather).is_running();
+          then:
+            - http_request.post:
+                url: !lambda 'return std::string("${hb_url}");'
+                request_headers:
+                  Content-Type: application/json
+                  X-Board-Key: "${ hb_key if hb_key is defined else '' }"
+                body: !lambda |-
+                  uint8_t mac[6];
+                  get_mac_address_raw(mac);
+                  const char *rr;
+                  switch (esp_reset_reason()) {
+                    case ESP_RST_POWERON: rr = "POWERON"; break;
+                    case ESP_RST_EXT: rr = "EXT"; break;
+                    case ESP_RST_SW: rr = "SW"; break;
+                    case ESP_RST_PANIC: rr = "PANIC"; break;
+                    case ESP_RST_INT_WDT: rr = "INT_WDT"; break;
+                    case ESP_RST_TASK_WDT: rr = "TASK_WDT"; break;
+                    case ESP_RST_WDT: rr = "WDT"; break;
+                    case ESP_RST_DEEPSLEEP: rr = "DEEPSLEEP"; break;
+                    case ESP_RST_BROWNOUT: rr = "BROWNOUT"; break;
+                    case ESP_RST_SDIO: rr = "SDIO"; break;
+                    default: rr = "OTHER"; break;
+                  }
+                  const float b = id(batt_pct);
+                  char body[320];
+                  snprintf(body, sizeof(body),
+                           "{\"id\":\"${name}-%02x%02x%02x\",\"fw\":\"${fw_version}\",\"up_s\":%llu,\"reset\":\"%s\","
+                           "\"wx_fail\":%d,\"pl_fail\":%d,\"batt\":%d,\"rssi\":%d,\"heap\":%u}",
+                           mac[3], mac[4], mac[5], (unsigned long long) (esp_timer_get_time() / 1000000), rr,
+                           id(wx_fail), id(fail_count), std::isnan(b) ? -1 : (int) lroundf(b),
+                           (int) wifi::global_wifi_component->wifi_rssi(),
+                           (unsigned) heap_caps_get_free_size(MALLOC_CAP_INTERNAL));
+                  return std::string(body);
+                on_response:
+                  then:
+                    - lambda: 'ESP_LOGI("heartbeat", "sent, monitor answered %d", response->status_code);'
+                on_error:
+                  then:
+                    - logger.log: { level: WARN, tag: heartbeat, format: "no answer from the monitor" }
 
 interval:
   - interval: 20ms
@@ -217,6 +291,8 @@ interval:
             // (http_request_update.cpp:76-79)
             const bool due = ever_up ? (down_ms != 0 && millis() - down_ms >= 600000UL) : millis() >= 60000UL;
             if (due && id(booted)) id(update_check_soon).execute();
+            // First heartbeat 60 s after the first connect, so the monitor sees a restart quickly
+            if (!ever_up) id(heartbeat_soon).execute();
             ever_up = true;
           }
           if (!up && was_up) down_ms = std::max<uint32_t>(millis(), 1);
@@ -239,6 +315,13 @@ interval:
             }
             return std::string("${name}.local");
           no_place: false
+  - interval: 30min
+    then:
+      - if:
+          condition:
+            lambda: 'return !id(heartbeat).is_running();'
+          then:
+            - script.execute: heartbeat
   - interval: 5min
     then:
       - output.turn_on: bsp_battery_enable

@@ -1,0 +1,12 @@
+# Heartbeat monitor for the boards (see the README, section "Remote monitoring").
+# Secrets, set once with `wrangler secret put`, never in this file: BOARD_KEY (the key the firmware sends) and
+# STATUS_PASSWORD (Basic auth password of /status).
+name = "board-heartbeat"
+main = "src/index.js"
+compatibility_date = "2026-11-30"
+workers_dev = true
+
+# No id on purpose: `wrangler deploy` creates the namespace and writes its id back here (automatic provisioning,
+# developers.cloudflare.com/workers/wrangler/configuration/#automatic-provisioning).
+[[kv_namespaces]]
+binding = "HB"
