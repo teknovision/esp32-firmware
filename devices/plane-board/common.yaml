@@ -445,7 +445,7 @@ switch:
           then:
             - script.execute: night_check
   # Auto view: weather while no plane is in the air inside the radar range, the chosen "Screen view" while one is
-  # (and for auto_hold_s after). "Screen view" itself is never changed by it. Off by default.
+  # (and for auto_hold_s after). "Screen view" itself is never changed by it. On by default (owner, 30 Nov 2026).
   - platform: template
     id: set_auto
     name: "Auto view"
@@ -1003,10 +1003,15 @@ display:
         return id(sil_airliner);
       };
 
-      // Route text is only looked up for real callsigns (2 to 8 capitals or digits)
+      // Route text is only looked up for ICAO airline callsigns: 3 letters, a digit, then up to 4 capitals or digits
+      // (SWR123). Anything else (T351 on a helicopter) adsbdb would read as an IATA flight number and invent a route.
       auto callsign_ok = [](const std::string &c) {
-        if (c.size() < 2 || c.size() > 8) return false;
-        for (char ch : c) if (!((ch >= 'A' && ch <= 'Z') || (ch >= '0' && ch <= '9'))) return false;
+        if (c.size() < 4 || c.size() > 8) return false;
+        for (size_t i = 0; i < c.size(); i++) {
+          const char ch = c[i];
+          const bool up = ch >= 'A' && ch <= 'Z', dig = ch >= '0' && ch <= '9';
+          if (i < 3 ? !up : (i == 3 ? !dig : !(up || dig))) return false;
+        }
         return true;
       };
       // The route of the featured plane split into airline, from code, from city, to code, to city (empty when unknown)
@@ -2469,8 +2474,13 @@ script:
       - lambda: |-
           const std::string &cs = id(feat_callsign);
           id(route_need) = false;
-          bool ok = cs.size() >= 2 && cs.size() <= 8;
-          for (char ch : cs) if (!((ch >= 'A' && ch <= 'Z') || (ch >= '0' && ch <= '9'))) ok = false;
+          // Same rule as callsign_ok in the drawing: ICAO airline callsigns only (3 letters, a digit, up to 4 more)
+          bool ok = cs.size() >= 4 && cs.size() <= 8;
+          for (size_t i = 0; ok && i < cs.size(); i++) {
+            const char ch = cs[i];
+            const bool up = ch >= 'A' && ch <= 'Z', dig = ch >= '0' && ch <= '9';
+            if (i < 3 ? !up : (i == 3 ? !dig : !(up || dig))) ok = false;
+          }
           if (!ok || id(route_cache).count(cs)) return;
           if ((strcmp("${demo}", "false") != 0)) {
             // Demo never calls adsbdb: canned replies for the made-up flights go through the same parse_route
