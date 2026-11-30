@@ -48,6 +48,10 @@ inline void setup() {
     stable_low[i] = gpio_get_level(PINS[i]) == 0;
     seen_falls[i] = falls[i];
   }
+  // A KEY1 held (or stuck) at power-up must not count as a 10 s hold: that would forget the Wi-Fi about 10 s after
+  // every boot, a reboot loop. A Wi-Fi reset needs a fresh press after boot.
+  hold_fired = stable_low[0];
+  down_since_us = (uint32_t) esp_timer_get_time();
   ready = true;
 }
 

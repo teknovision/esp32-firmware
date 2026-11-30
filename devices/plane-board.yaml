@@ -201,19 +201,21 @@ interval:
           if (p & 4) id(next_view).execute();
           if ((p & 8) && !id(wifi_reset).is_running()) id(wifi_reset).execute();
   # Network state for the screen. The Wi-Fi setup screen (QR code for the open hotspot, its name, "no password"
-  # and http://192.168.4.1) shows only while no Wi-Fi is saved and the hotspot is up, which is the first setup.
-  # A set up board whose Wi-Fi is down gets the small "No Wi-Fi" note until the hotspot opens (wifi_ap_timeout,
+  # and http://192.168.4.1) shows whenever the hotspot is up: at once on first setup, after a KEY1 Wi-Fi reset, and
+  # on a set up board after its Wi-Fi was gone for wifi_ap_timeout. A set up board whose Wi-Fi is down gets the small "No Wi-Fi" note until the hotspot opens (wifi_ap_timeout,
   # 10 min), then the full setup screen, so the board can be moved to a new Wi-Fi without a cable (owner, 30 Nov).
   - interval: 2s
     then:
       - lambda: |-
-          // Firmware check on Wi-Fi up: the first connect after boot once the built-in 60 s boot check is over
-          // (else both would ask), and any reconnect after an outage of 10 min or more.
+          // Firmware check on Wi-Fi up: the first connect after boot once the built-in 60 s boot check window is
+          // over, and any reconnect after an outage of 10 min or more.
           static bool was_up = false, ever_up = false;
           static uint32_t down_ms = 0;
           const bool up = wifi::global_wifi_component->is_connected();
           if (up && !was_up) {
-            const bool due = ever_up ? (down_ms != 0 && millis() - down_ms >= 600000UL) : millis() > 65000UL;
+            // A double check at about 60 s is harmless: update() returns while one is in progress
+            // (http_request_update.cpp:76-79)
+            const bool due = ever_up ? (down_ms != 0 && millis() - down_ms >= 600000UL) : millis() >= 60000UL;
             if (due && id(booted)) id(update_check_soon).execute();
             ever_up = true;
           }

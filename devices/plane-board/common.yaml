@@ -1842,7 +1842,7 @@ script:
                   # with an empty sky, so the press is seen
                   - lambda: 'if (id(set_auto).state && id(view_set) == 1) { id(auto_plane_ms) = std::max<uint32_t>(millis(), 1); id(auto_peek) = true; }'
                   - select.next: { id: set_view, cycle: true }
-  # Third button held for 10 s (Wi-Fi reset). The device file clears the saved Wi-Fi and restarts; this only
+  # First button held for 10 s (Wi-Fi reset). The device file clears the saved Wi-Fi and restarts; this only
   # puts the note on the screen first, so the person at the frame sees that the hold worked.
   - id: wifi_reset_show
     then:
@@ -1932,8 +1932,6 @@ script:
           // A set up board whose Wi-Fi is merely down keeps its picture for 10 min before asking for setup again
           bool long_down = id(wifi_lost_ms) != 0 && now - id(wifi_lost_ms) >= 600000UL;
           int st = 0;
-          // The Wi-Fi code only while the hotspot is really up. A set up board whose Wi-Fi stays gone gets the calm
-          // screen instead: its hotspot stays off (no code and no password on the wall for anyone to read).
           // The setup screen whenever the setup hotspot is really up (first setup, saved Wi-Fi gone for
           // wifi_ap_timeout, or a Wi-Fi reset), so the wall says how to join it; it ends as soon as Wi-Fi connects.
           if (!wifi_ok) st = ap_on ? 2 : (long_down && ${nowifi_screen}) ? 4 : 1;
