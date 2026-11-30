@@ -1407,15 +1407,22 @@ display:
       };
       // Place the weather is for; the demo always shows a well known public name, so no home town ends up in a build
       const std::string place = (strcmp("${demo}", "false") != 0) ? std::string("Zurich") : id(place_name_v);
-      std::string wx_right = id(w_at).empty() ? "no weather yet" : "data from " + id(w_at);
+      // w_at is set by the first good weather after boot; until then a miss or two is normal (Wi-Fi and TLS warming up)
+      std::string wx_right = !id(w_at).empty() ? "data from " + id(w_at) : id(wx_fail) >= 3 ? "no weather yet" : "getting the weather";
       std::string plane_right = id(last_good).empty() ? "no data yet" : "data from " + id(last_good);
       // Portrait footers are narrow: the plane status without " within N km" (the range is in the corner)
       const std::string plane_status = (portrait && id(fail_count) == 0 && !id(last_good).empty() && !id(status_short).empty())
                                            ? id(status_short) : id(status_text);
+      // Calm wording while the first weather after a restart is on its way (fetch_weather_if_due retries after
+      // 1 and 2 min); only three misses in a row say that Open-Meteo is not answering.
       auto no_weather = [&](int cx, int cy) {
-        it.print(cx, cy, id(f_mid), ink, TextAlign::TOP_CENTER, "No weather data");
-        it.print(cx, cy + 40, id(f_small), ink, TextAlign::TOP_CENTER,
-                 id(wx_fail) > 0 ? "Open-Meteo did not answer, trying again" : "Waiting for the first weather check");
+        const bool first = id(w_at).empty() && id(wx_fail) < 3;
+        const int mw = 2 * std::min(cx, SW - cx) - 16;
+        it.print(cx, cy, id(f_mid), ink, TextAlign::TOP_CENTER, first ? "Getting the weather" : "No weather data");
+        const char *why = first ? "First check after a restart, back in a minute"
+                        : id(wx_fail) >= 3 ? "Open-Meteo is not answering, trying again every few minutes"
+                        : id(wx_fail) > 0 ? "Open-Meteo did not answer, trying again" : "Waiting for the first weather check";
+        it.print(cx, cy + 40, id(f_small), ink, TextAlign::TOP_CENTER, fit(why, id(f_small), mw).c_str());
       };
       // Plane status line for the footers, short when all is well
       auto plane_count = [&]() -> std::string {
@@ -2599,13 +2606,18 @@ script:
 
   # ---------- weather ----------
   # Every 15 min, only while a weather view shows or showed in the last hour, or Auto view is on (it may switch
-  # to weather at any check, and must not show old weather then)
+  # to weather at any check, and must not show old weather then). After a miss the next try comes sooner:
+  # 1, 2, 5, then 15 min, and never more than 2 min while there is no weather at all. Even a retry every 2 min
+  # is 720 calls a day, far below Open-Meteo's free 10 000 a day. Checked every 60 s (interval below).
   - id: fetch_weather_if_due
     then:
       - lambda: |-
           if (id(view) != 0) id(wx_seen) = std::max<uint32_t>(millis(), 1);
           bool wanted = id(view) != 0 || id(set_auto).state || (id(wx_seen) != 0 && millis() - id(wx_seen) < 3600000UL);
-          bool due = id(wx_last_try) == 0 || millis() - id(wx_last_try) >= 15 * 60000UL;
+          static const uint32_t backoff_min[] = {1, 2, 5, 15};
+          uint32_t wait_min = id(wx_fail) > 0 ? backoff_min[std::min(id(wx_fail), 4) - 1] : 15;
+          if (!id(w_have)) wait_min = std::min<uint32_t>(wait_min, 2);
+          bool due = id(wx_last_try) == 0 || millis() - id(wx_last_try) >= wait_min * 60000UL;
           id(weather_dirty) = wanted && due;
       - if:
           condition:
@@ -2692,13 +2704,27 @@ script:
                 max_response_buffer_size: 8kB   # about 2 KB today
                 on_response:
                   then:
-                    - lambda: 'if (response->status_code == 200) id(wx_body) = &body;'
+                    - lambda: |-
+                        if (response->status_code == 200 && !body.empty()) { id(wx_body) = &body; return; }
+                        // Empty body with 200: the reply buffer could not be allocated (http_request.h reads into a
+                        // fresh 8 kB buffer and skips the read when that fails)
+                        ESP_LOGW("weather", "Open-Meteo answered %d with %u bytes, free internal heap %u, largest block %u",
+                                 response->status_code, (unsigned) body.size(),
+                                 (unsigned) heap_caps_get_free_size(MALLOC_CAP_INTERNAL),
+                                 (unsigned) heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL));
                     - if:
                         condition:
                           lambda: 'return id(wx_body) != nullptr;'
                         then:
                           - script.execute: parse_weather
                           - lambda: 'id(wx_body) = nullptr;'
+                # No connection at all (DNS, TLS or socket); the http_request log line before this names the step
+                on_error:
+                  then:
+                    - lambda: |-
+                        ESP_LOGW("weather", "Open-Meteo: no answer, free internal heap %u, largest block %u",
+                                 (unsigned) heap_caps_get_free_size(MALLOC_CAP_INTERNAL),
+                                 (unsigned) heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL));
       - lambda: |-
           if (id(wx_ok)) {
             id(wx_fail) = 0;
@@ -2710,8 +2736,10 @@ script:
             }
             return;
           }
-          // Same rule as the planes: keep the last good weather, drop it after three misses in a row (45 min)
+          // Same rule as the planes: keep the last good weather, drop it after three misses in a row
           id(wx_fail)++;
+          ESP_LOGW("weather", "weather check failed (%d in a row), free internal heap %u", id(wx_fail),
+                   (unsigned) heap_caps_get_free_size(MALLOC_CAP_INTERNAL));
           if (id(wx_fail) >= 3) id(w_have) = false;
 
   # Turns one Open-Meteo answer into the weather globals. Any value can be null (MeteoSwiss reaches about
@@ -2928,7 +2956,7 @@ script:
             for (auto &p : id(radar_pts)) sig += "|" + to_string((int) (p[0] * k)) + "," + to_string((int) (p[1] * k));
           }
           if (weather_shown) {
-            sig += "#" + id(place_name_v) + "#" + (id(w_have) ? id(w_sig) : std::string(id(wx_fail) > 0 ? "failed" : "waiting")) + (id(wx_global) ? "g" : "m");
+            sig += "#" + id(place_name_v) + "#" + (id(w_have) ? id(w_sig) : (id(w_at).empty() && id(wx_fail) < 3) ? std::string("first") : std::string(id(wx_fail) >= 3 ? "failed" : id(wx_fail) > 0 ? "missed" : "waiting")) + (id(wx_global) ? "g" : "m");
           }
           // Battery: the low state and the percent in 5 point steps only, so the level never forces extra refreshes
           if (id(batt_state) == 1) sig += "|batt" + to_string((int) (id(batt_pct) / 5));
