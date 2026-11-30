@@ -1697,7 +1697,7 @@ script:
                         - select.set_index: { id: set_view, index: 0 }
                       else:
                         # Auto view is showing weather over Planes or Planes and weather: that chosen view, unchanged
-                        - script.execute: { id: setting_changed, kind: 6 }
+                        - script.execute: { id: setting_changed, kind: 8 }
                 else:
                   - select.previous: { id: set_range, cycle: false }
   - id: zoom_out
@@ -1721,7 +1721,7 @@ script:
                         - select.set_index: { id: set_view, index: 0 }
                       else:
                         # Auto view is showing weather over Planes or Planes and weather: that chosen view, unchanged
-                        - script.execute: { id: setting_changed, kind: 6 }
+                        - script.execute: { id: setting_changed, kind: 8 }
                 else:
                   - select.next: { id: set_range, cycle: false }
   - id: next_view
@@ -1731,10 +1731,20 @@ script:
           condition:
             lambda: 'return !id(btn_woke);'
           then:
-            # With Auto view on and an empty sky the next view would still be drawn as weather, so the press looks
-            # dead; showing the chosen view for auto_hold_s makes each press visible (no effect with Auto view off)
-            - lambda: 'id(auto_plane_ms) = std::max<uint32_t>(millis(), 1);'
-            - select.next: { id: set_view, cycle: true }
+            # Auto view is drawing weather over Planes or Planes and weather: show that chosen view for auto_hold_s,
+            # like the zoom keys, and leave "Screen view" alone (advancing it would only pick Weather, unseen).
+            # Otherwise the next view as always.
+            - if:
+                condition:
+                  lambda: 'return id(view) == 1 && id(view_set) != 1;'
+                then:
+                  - lambda: 'id(auto_plane_ms) = std::max<uint32_t>(millis(), 1);'
+                  - script.execute: { id: setting_changed, kind: 8 }
+                else:
+                  # From Weather with Auto view on, the next view (Planes and weather) shows for auto_hold_s even
+                  # with an empty sky, so the press is seen
+                  - lambda: 'if (id(set_auto).state && id(view_set) == 1) id(auto_plane_ms) = std::max<uint32_t>(millis(), 1);'
+                  - select.next: { id: set_view, cycle: true }
   # Third button held for 10 s (Wi-Fi reset). The device file clears the saved Wi-Fi and restarts; this only
   # puts the note on the screen first, so the person at the frame sees that the hold worked.
   - id: wifi_reset_show
@@ -1924,7 +1934,8 @@ script:
 
   # A setting changed (web page, button or key): apply it at once.
   # kind: 0 home location, 1 radar range, 2 over the house distance, 3 screen view, 4 weather source, 5 place name,
-  # 6 auto view (also a key asking for planes while Auto view shows weather), 7 screen orientation
+  # 6 auto view, 7 screen orientation, 8 a key asking for planes while Auto view shows weather (redraws at once but
+  # asks for no weather and keeps the refresh gap, so the peek costs one refresh only)
   - id: setting_changed
     mode: queued
     parameters:
@@ -1955,7 +1966,7 @@ script:
       # lets that second redraw happen, and it is skipped when nothing changed.
       - if:
           condition:
-            lambda: 'return kind == 1 || kind == 3 || kind == 6 || kind == 7;'
+            lambda: 'return kind == 1 || kind == 3 || kind == 6 || kind == 7 || kind == 8;'
           then:
             - script.execute: redraw_if_changed
             - lambda: 'if (id(planes_dirty) || id(weather_dirty)) id(last_refresh_ms) = 0;'
