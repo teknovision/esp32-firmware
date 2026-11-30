@@ -34,6 +34,15 @@ const FIELDS = new Set(["id", "fw", "reset", ...Object.keys(NUMS)]);
 export default {
   async fetch(request, env) {
     const url = new URL(request.url);
+    // workers.dev also answers plain http (checked after the first deploy, 30 Nov 2026). Never take a key or a
+    // Basic login over http: send browsers to https and refuse anything else before any auth is read.
+    if (url.protocol !== "https:") {
+      if (request.method === "GET") {
+        url.protocol = "https:";
+        return new Response(null, { status: 301, headers: { Location: url.toString(), "Cache-Control": "no-store" } });
+      }
+      return text(403, "https only");
+    }
     try {
       const route = url.pathname === "/hb" && request.method === "POST" ? "hb" : url.pathname === "/status" && request.method === "GET" ? "st" : "";
       if (!route) return text(404, "not found");

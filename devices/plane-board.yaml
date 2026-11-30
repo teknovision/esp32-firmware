@@ -32,7 +32,7 @@ substitutions:
   orientation: landscape
   # Heartbeat to the monitor Worker (monitor/ in this repo). Empty = no heartbeat. The key is NOT set here: it comes
   # from the build like web_password (CI secret HB_KEY, "-s hb_key ..."); a build without it sends nothing.
-  hb_url: ""
+  hb_url: "https://board-heartbeat.mgwmczb9hk.workers.dev/hb"
   # When a heartbeat may run (C++ expression, used by the wait and again right before the request, because a
   # wait_until that times out still goes on to the next action, core/base_automation.h:535-549 in 2026.9.1):
   # booted, Wi-Fi up, no plane, weather, route, place or setting script running, and 3 to 18 s after a plane check
