@@ -271,6 +271,15 @@ globals:
     type: std::string
   - id: wx_foot
     type: std::string
+  - id: wx_ok_once          # true once any weather arrived since boot (does not need the clock, unlike w_at)
+    type: bool
+    initial_value: "false"
+  - id: wx_next_ts          # Unix time (whole minute) of the next weather try after a miss, 0 = unknown (no clock)
+    type: uint32_t
+    initial_value: "0"
+  - id: plane_ok_once       # true once any plane list arrived since boot (does not need the clock, unlike last_good)
+    type: bool
+    initial_value: "false"
   - id: wx_icon             # weather icon kind drawn above wx_big (1 partly cloudy, 2 cloud, 3 rain)
     type: int
     initial_value: "1"
@@ -1455,7 +1464,7 @@ display:
       };
       // No plane to feature: is the sky empty, or is there no plane data? The second must not read as "no planes".
       // No data = no good list since boot, or three misses in a row (the radar was cleared then).
-      const bool no_plane_data = id(last_good).empty() || id(fail_count) >= 3;
+      const bool no_plane_data = !id(plane_ok_once) || id(fail_count) >= 3;
       const std::string np_big = !no_plane_data ? std::string("No planes nearby") : id(fail_count) == 0 ? std::string("Looking for planes") : std::string("No plane data");
       const std::string np_small = !no_plane_data ? "Nothing in the air within " + to_string(range) + " km"
                                  : id(fail_count) == 0 ? std::string("First check on its way") : id(fail_why);
@@ -2435,6 +2444,7 @@ script:
             return;
           }
           id(fetch_ok) = true;
+          id(plane_ok_once) = true;
 
           std::sort(air.begin(), air.end(), [](const P &p, const P &q) { return p.dist < q.dist; });
           if (air.size() > 25) air.resize(25);   // keeps memory and drawing time bounded on busy days
@@ -2796,6 +2806,8 @@ script:
       - lambda: |-
           if (id(wx_ok)) {
             id(wx_fail) = 0;
+            id(wx_ok_once) = true;
+            id(wx_next_ts) = 0;
             auto t = id(sntp_time).now();
             if (t.is_valid()) {
               char hhmm[8];
@@ -2806,6 +2818,11 @@ script:
           }
           // Same rule as the planes: keep the last good weather, drop it after three misses in a row
           id(wx_fail)++;
+          {
+            // Next try for the screen: this try plus the wait now due, rounded up to the whole minute once, here
+            auto t = id(sntp_time).now();
+            id(wx_next_ts) = t.is_valid() ? (uint32_t) (((t.timestamp + ${wx_wait_min} * 60 + 59) / 60) * 60) : 0;
+          }
           ESP_LOGW("weather", "weather check failed (%d in a row), free internal heap %u", id(wx_fail),
                    (unsigned) heap_caps_get_free_size(MALLOC_CAP_INTERNAL));
           if (id(wx_fail) >= 3) id(w_have) = false;
@@ -3014,13 +3031,10 @@ script:
           // No-weather texts (owner's wording, 2026-11-30). Picked here, right before the draw, so the signature
           // below holds exactly what the screen will say and a new reason or next-try time redraws it (within the gap).
           if (!id(w_have)) {
-            auto t = id(sntp_time).now();
-            // Next try: last try plus the current wait; the 60 s weather interval asks at the first tick after it
+            // Next try as HH:MM, fixed when the try failed (wx_next_ts), so it cannot shift between redraws
             std::string at;
-            if (t.is_valid()) {
-              const uint32_t wait_ms = ${wx_wait_min} * 60000UL;
-              const uint32_t gone = id(wx_last_try) == 0 ? wait_ms : millis() - id(wx_last_try);
-              time_t when = t.timestamp + (gone >= wait_ms ? 60 : (wait_ms - gone) / 1000);
+            if (id(wx_next_ts) != 0) {
+              const time_t when = id(wx_next_ts);
               struct tm lt;
               localtime_r(&when, &lt);
               char hhmm[8];
@@ -3028,27 +3042,41 @@ script:
               at = hhmm;
             }
             if (!(${net_up})) {
-              // Whatever happened before: no Wi-Fi means no weather, and it comes once Wi-Fi is back
-              id(wx_big) = "Waking up";
+              // Whatever happened before: no Wi-Fi means no weather, and it comes once Wi-Fi is back. Right after a
+              // start that is normal (still joining); after 10 min of uptime it is a real outage, so say so.
               id(wx_icon) = 1;
-              id(wx_small) = "Joining the Wi-Fi, the weather follows in a minute";
-              id(wx_foot) = "joining the Wi-Fi";
+              if (millis() < 600000UL) {
+                id(wx_big) = "Waking up";
+                id(wx_small) = "Joining the Wi-Fi, the weather follows in a minute";
+                id(wx_foot) = "joining the Wi-Fi";
+              } else {
+                id(wx_big) = "No Wi-Fi";
+                id(wx_small) = "The weather comes back with the Wi-Fi";
+                id(wx_foot) = "no Wi-Fi";
+              }
             } else if (id(wx_fail) == 0) {
               id(wx_big) = "Asking the sky";
               id(wx_icon) = 1;
               // "Just restarted" only in the first 10 min after boot and before any weather came; later (weather
               // first wanted hours after boot, or a new place) it is the neutral line
-              const bool just_booted = id(w_at).empty() && millis() < 600000UL;
+              const bool just_booted = !id(wx_ok_once) && millis() < 600000UL;
               id(wx_small) = just_booted ? "Just restarted. The forecast is on its way" : "The forecast is on its way";
               id(wx_foot) = "asking the sky";
-            } else {
-              // A miss or two before any weather came: shy sky. Three misses, or weather that was there and was
-              // lost: coffee break. Without a clock no time is shown, only that the clock is not set.
-              const bool shy = id(wx_fail) < 3 && id(w_at).empty();
-              id(wx_big) = shy ? "The sky is shy" : "Weather is on a coffee break";
-              id(wx_icon) = shy ? 2 : 3;
-              id(wx_small) = id(wx_why) + (at.empty() ? ". Clock not set yet" : (shy ? ". Next try at " : ". Trying again at ") + at);
+            } else if (id(wx_fail) < 3 && !id(wx_ok_once)) {
+              // A miss or two before any weather came: shy sky, with the time of the next try. Without a clock no
+              // time is shown, only that the clock is not set.
+              id(wx_big) = "The sky is shy";
+              id(wx_icon) = 2;
+              id(wx_small) = id(wx_why) + (at.empty() ? ". Clock not set yet" : ". Next try at " + at);
               id(wx_foot) = at.empty() ? "trying again soon" : "next try " + at;
+            } else {
+              // Three misses, or weather that was there and was lost: coffee break. No time here on purpose: it
+              // moves with every try, and in the signature it would refresh the e-paper every few minutes for as
+              // long as Open-Meteo is down. The reason still updates the screen when it changes.
+              id(wx_big) = "Weather is on a coffee break";
+              id(wx_icon) = 3;
+              id(wx_small) = id(wx_why) + ". Trying again every few minutes";
+              id(wx_foot) = "trying again";
             }
           }
           // Only what this view shows goes into the signature; the data times are left out on purpose, so a
