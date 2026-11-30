@@ -55,6 +55,10 @@ substitutions:
   # Fetches and redraws run only when all of this holds: battery not empty, not asleep for the night, Wi-Fi set up,
   # and a real place known (without a place there is nothing sensible to ask the APIs)
   work_ok: "(id(batt_state) != 2 && !id(night_active) && id(setup_state) < 2 && id(place_ok))"
+  # Wi-Fi joined right now. No plane, route or weather request starts without it: ESPHome does not hold setup
+  # until Wi-Fi is up (WiFiComponent has no can_proceed()), so the boot checks used to fail and wait. setup_update
+  # starts the first checks as soon as it comes up. Demo builds need no network.
+  net_up: "(strcmp(\"${demo}\", \"false\") != 0 || wifi::global_wifi_component->is_connected())"
   # "true" = after 10 min without Wi-Fi, show a calm "No Wi-Fi" screen that tells how to start setup again
   # (hold the third button). Only for builds that have that button hold; others keep the small note.
   nowifi_screen: "false"
@@ -80,9 +84,10 @@ esphome:
     then:
       - lambda: 'id(booted) = true;'
       - script.execute: sync_settings
+      # Wi-Fi is usually still joining here; then setup_update starts the first checks when it is up
       - if:
           condition:
-            lambda: 'return ${work_ok};'
+            lambda: 'return ${work_ok} && ${net_up};'
           then:
             - script.execute: fetch_weather_if_due
             - script.execute: fetch
@@ -295,6 +300,12 @@ globals:
     initial_value: "0"
   - id: setup_prev          # state before the last setup_update, to fetch fresh data when setup ends
     type: int
+  - id: net_was_up          # Wi-Fi state at the last setup_update, to catch the moment it comes up
+    type: bool
+    initial_value: "false"
+  - id: net_catch_up        # set by setup_update: Wi-Fi just came up and the last plane check is 30 s or more old
+    type: bool
+    initial_value: "false"
   - id: setup_qr            # the text in the QR code on the setup screens
     type: std::string
   - id: setup_ssid          # setup hotspot name, shown as text next to the code
@@ -1826,7 +1837,7 @@ script:
           }
       - if:
           condition:
-            lambda: 'return id(night_wake_fetch) && ${work_ok};'
+            lambda: 'return id(night_wake_fetch) && ${work_ok} && ${net_up};'
           then:
             # fetch ends with the redraw; the weather is asked again only when it is due (15 min), which after a night it is
             - script.execute: fetch_weather_if_due
@@ -1878,6 +1889,13 @@ script:
             if (!q.empty()) id(qr_setup)->set_value(q);
             if (st >= 2) id(force_redraw) = true;
           }
+          // Wi-Fi just came up (first time after boot, or after a drop): catch up at once if a plane check is due.
+          // fetch_last_ms is only set by checks that reached the network, so a drop that skipped a check counts.
+          // 30 s = check_every; a shorter drop missed nothing and the 30 s interval carries on as usual.
+          id(net_catch_up) = id(booted) && wifi_ok && !id(net_was_up) && ${work_ok} &&
+                             (id(fetch_last_ms) == 0 || millis() - id(fetch_last_ms) >= 30000UL);
+          id(net_was_up) = wifi_ok;
+          if (id(net_catch_up)) ESP_LOGI("plane", "Wi-Fi up: first checks now");
           id(setup_ssid) = ssid.substr(0, 32);
           id(setup_ip) = ip.substr(0, 40);
           id(setup_prev) = id(setup_state);
@@ -1889,8 +1907,9 @@ script:
           }
       - if:
           condition:
-            # Setup just finished (Wi-Fi joined or a place found): fresh data at once
-            lambda: 'return id(setup_prev) >= 2 && id(setup_state) < 2 && ${work_ok};'
+            # Setup just finished (Wi-Fi joined or a place found), or Wi-Fi came back after a missed check: fresh data
+            # at once (fetch_weather_if_due asks Open-Meteo only when the weather is due)
+            lambda: 'return id(booted) && ${work_ok} && ${net_up} && ((id(setup_prev) >= 2 && id(setup_state) < 2) || id(net_catch_up));'
           then:
             - script.execute: fetch_weather_if_due
             - script.execute: fetch
@@ -1992,7 +2011,7 @@ script:
             - lambda: 'if (id(planes_dirty) || id(weather_dirty)) id(last_refresh_ms) = 0;'
       - if:
           condition:
-            lambda: 'return id(weather_dirty) && ${work_ok};'
+            lambda: 'return id(weather_dirty) && ${work_ok} && ${net_up};'
           then:
             - script.execute: fetch_weather
             - script.wait: fetch_weather
@@ -2104,7 +2123,8 @@ script:
           uint32_t gone = millis() - id(fetch_last_ms);
           if (gone < 2000) ESP_LOGD("plane", "fetch waits %u ms (2 s gap)", (unsigned) (2000 - gone));
           return gone >= 2000 ? 0 : 2000 - gone;
-      - lambda: 'id(fetch_last_ms) = std::max<uint32_t>(millis(), 1);'
+      # Only a check that goes to the network counts (the 2 s gap, fast mode and the Wi-Fi catch-up read it)
+      - lambda: 'if (${net_up}) id(fetch_last_ms) = std::max<uint32_t>(millis(), 1);'
       - script.execute: sync_settings
       - lambda: |-
           id(fetch_ok) = false;
@@ -2152,99 +2172,105 @@ script:
             - script.execute: parse_planes
             - lambda: 'id(pending_body) = nullptr;'
           else:
-            # Main source: adsb.fi open data (1 request per second allowed, we ask every 30 s; personal use, cite
-            # adsb.fi with a link, see github.com/adsbfi/opendata). adsb.lol allows only 500 a day, so it is only
-            # the fallback.
-            - lambda: 'id(plane_try_lol) = false;'
-            - http_request.get:
-                url: !lambda |-
-                  char u[144];
-                  // Privacy: the home is sent rounded to 2 decimals (about 1 km), not the exact house.
-                  // Rounding moves the centre by at most about 0.8 km, so the search is 1 km wider than the radar
-                  // (in nautical miles) and still covers the whole circle. parse_planes then keeps only planes inside
-                  // the radar range around the exact stored home.
-                  snprintf(u, sizeof(u), "https://${adsbfi_host}/api/v3/lat/%.2f/lon/%.2f/dist/%.1f", id(home_lat_v), id(home_lon_v),
-                           (id(range_km) + 1.0f) / 1.852f);
-                  return std::string(u);
-                capture_response: true
-                max_response_buffer_size: ${reply_max}
-                on_response:
-                  then:
-                    - lambda: |-
-                        if (response->status_code != 200) {
-                          ESP_LOGW("plane", "adsb.fi answered %d", response->status_code);
-                          id(fail_why) = "adsb.fi answered " + to_string(response->status_code);
-                          id(plane_try_lol) = true;
-                          return;
-                        }
-                        if (body.size() >= ${reply_max}) {
-                          // The reader stops at the buffer size, so the JSON is cut off and will not parse
-                          ESP_LOGW("plane", "adsb.fi reply filled the %d byte buffer, it is cut off", ${reply_max});
-                          id(fail_why) = "Plane list too big for the buffer";
-                        }
-                        ESP_LOGI("plane", "adsb.fi answered 200, %u bytes", (unsigned) body.size());
-                        id(plane_src) = "adsb.fi";
-                        id(pending_body) = &body;
-                    - if:
-                        condition:
-                          lambda: 'return id(pending_body) != nullptr;'
-                        then:
-                          - script.execute: parse_planes
-                          - lambda: 'id(pending_body) = nullptr;'
-                on_error:
-                  then:
-                    - lambda: |-
-                        ESP_LOGW("plane", "adsb.fi did not answer");
-                        id(fail_why) = "No answer from adsb.fi";
-                        id(plane_try_lol) = true;
-            # Fallback: adsb.lol once for this check, at most once per 5 minutes, and not at all for an hour
-            # after it said 429 (too many requests), so a long adsb.fi outage never burns its 500 a day.
+            # No Wi-Fi: no request, but the check still counts as a miss below, so after three of them the old
+            # planes are cleared as before (the footer already says "No Wi-Fi")
             - if:
                 condition:
-                  lambda: |-
-                    if (!id(plane_try_lol)) return false;
-                    // 0 = no wait set (checked first, so a long uptime never makes 0 look like a future time)
-                    if (id(lol_next_ms) != 0 && (int32_t) (id(lol_next_ms) - millis()) > 0) {
-                      ESP_LOGW("plane", "adsb.lol fallback waits another %u s", (unsigned) ((id(lol_next_ms) - millis()) / 1000));
-                      return false;
-                    }
-                    id(lol_next_ms) = std::max<uint32_t>(millis() + 300000UL, 1);
-                    return true;
+                  lambda: 'return ${net_up};'
                 then:
-                  - http_request.get:
-                      url: !lambda |-
-                        char u[112];
-                        // Same rounding and widened radius as above
-                        snprintf(u, sizeof(u), "https://api.adsb.lol/v2/point/%.2f/%.2f/%.1f", id(home_lat_v), id(home_lon_v),
-                                 (id(range_km) + 1.0f) / 1.852f);
-                        return std::string(u);
-                      capture_response: true
-                      max_response_buffer_size: ${reply_max}
-                      on_response:
-                        then:
-                          - lambda: |-
-                              ESP_LOGW("plane", "adsb.lol fallback answered %d", response->status_code);
-                              if (response->status_code == 429) {
-                                // Its daily limit is used up: stop asking it for an hour
-                                id(lol_next_ms) = std::max<uint32_t>(millis() + 3600000UL, 1);
-                                id(fail_why) = "adsb.fi failed, adsb.lol busy";
-                                return;
-                              }
-                              if (response->status_code != 200) {
-                                id(fail_why) = "adsb.fi failed, adsb.lol answered " + to_string(response->status_code);
-                                return;
-                              }
-                              id(plane_src) = "adsb.lol";
-                              id(pending_body) = &body;
-                          - if:
-                              condition:
-                                lambda: 'return id(pending_body) != nullptr;'
-                              then:
-                                - script.execute: parse_planes
-                                - lambda: 'id(pending_body) = nullptr;'
-                      on_error:
-                        then:
-                          - lambda: 'id(fail_why) = "No answer from adsb.fi or adsb.lol";'
+                # Main source: adsb.fi open data (1 request per second allowed, we ask every 30 s; personal use, cite
+                # adsb.fi with a link, see github.com/adsbfi/opendata). adsb.lol allows only 500 a day, so it is only
+                # the fallback.
+                - lambda: 'id(plane_try_lol) = false;'
+                - http_request.get:
+                    url: !lambda |-
+                      char u[144];
+                      // Privacy: the home is sent rounded to 2 decimals (about 1 km), not the exact house.
+                      // Rounding moves the centre by at most about 0.8 km, so the search is 1 km wider than the radar
+                      // (in nautical miles) and still covers the whole circle. parse_planes then keeps only planes inside
+                      // the radar range around the exact stored home.
+                      snprintf(u, sizeof(u), "https://${adsbfi_host}/api/v3/lat/%.2f/lon/%.2f/dist/%.1f", id(home_lat_v), id(home_lon_v),
+                               (id(range_km) + 1.0f) / 1.852f);
+                      return std::string(u);
+                    capture_response: true
+                    max_response_buffer_size: ${reply_max}
+                    on_response:
+                      then:
+                        - lambda: |-
+                            if (response->status_code != 200) {
+                              ESP_LOGW("plane", "adsb.fi answered %d", response->status_code);
+                              id(fail_why) = "adsb.fi answered " + to_string(response->status_code);
+                              id(plane_try_lol) = true;
+                              return;
+                            }
+                            if (body.size() >= ${reply_max}) {
+                              // The reader stops at the buffer size, so the JSON is cut off and will not parse
+                              ESP_LOGW("plane", "adsb.fi reply filled the %d byte buffer, it is cut off", ${reply_max});
+                              id(fail_why) = "Plane list too big for the buffer";
+                            }
+                            ESP_LOGI("plane", "adsb.fi answered 200, %u bytes", (unsigned) body.size());
+                            id(plane_src) = "adsb.fi";
+                            id(pending_body) = &body;
+                        - if:
+                            condition:
+                              lambda: 'return id(pending_body) != nullptr;'
+                            then:
+                              - script.execute: parse_planes
+                              - lambda: 'id(pending_body) = nullptr;'
+                    on_error:
+                      then:
+                        - lambda: |-
+                            ESP_LOGW("plane", "adsb.fi did not answer");
+                            id(fail_why) = "No answer from adsb.fi";
+                            id(plane_try_lol) = true;
+                # Fallback: adsb.lol once for this check, at most once per 5 minutes, and not at all for an hour
+                # after it said 429 (too many requests), so a long adsb.fi outage never burns its 500 a day.
+                - if:
+                    condition:
+                      lambda: |-
+                        if (!id(plane_try_lol)) return false;
+                        // 0 = no wait set (checked first, so a long uptime never makes 0 look like a future time)
+                        if (id(lol_next_ms) != 0 && (int32_t) (id(lol_next_ms) - millis()) > 0) {
+                          ESP_LOGW("plane", "adsb.lol fallback waits another %u s", (unsigned) ((id(lol_next_ms) - millis()) / 1000));
+                          return false;
+                        }
+                        id(lol_next_ms) = std::max<uint32_t>(millis() + 300000UL, 1);
+                        return true;
+                    then:
+                      - http_request.get:
+                          url: !lambda |-
+                            char u[112];
+                            // Same rounding and widened radius as above
+                            snprintf(u, sizeof(u), "https://api.adsb.lol/v2/point/%.2f/%.2f/%.1f", id(home_lat_v), id(home_lon_v),
+                                     (id(range_km) + 1.0f) / 1.852f);
+                            return std::string(u);
+                          capture_response: true
+                          max_response_buffer_size: ${reply_max}
+                          on_response:
+                            then:
+                              - lambda: |-
+                                  ESP_LOGW("plane", "adsb.lol fallback answered %d", response->status_code);
+                                  if (response->status_code == 429) {
+                                    // Its daily limit is used up: stop asking it for an hour
+                                    id(lol_next_ms) = std::max<uint32_t>(millis() + 3600000UL, 1);
+                                    id(fail_why) = "adsb.fi failed, adsb.lol busy";
+                                    return;
+                                  }
+                                  if (response->status_code != 200) {
+                                    id(fail_why) = "adsb.fi failed, adsb.lol answered " + to_string(response->status_code);
+                                    return;
+                                  }
+                                  id(plane_src) = "adsb.lol";
+                                  id(pending_body) = &body;
+                              - if:
+                                  condition:
+                                    lambda: 'return id(pending_body) != nullptr;'
+                                  then:
+                                    - script.execute: parse_planes
+                                    - lambda: 'id(pending_body) = nullptr;'
+                          on_error:
+                            then:
+                              - lambda: 'id(fail_why) = "No answer from adsb.fi or adsb.lol";'
       - lambda: |-
           // Auto view: also after a failed check, so the hold ends on time and a dropped plane list means weather
           ${auto_view_apply}
@@ -2495,6 +2521,7 @@ script:
             id(route_need) = true;
             return;
           }
+          if (!${net_up}) return;   // no Wi-Fi: ask at a later check, without a retry penalty
           auto rt = id(route_retry).find(cs);
           if (rt != id(route_retry).end()) {
             if ((int32_t) (rt->second - millis()) > 0) return;   // still backing off after a passing error
@@ -2618,7 +2645,8 @@ script:
           uint32_t wait_min = id(wx_fail) > 0 ? backoff_min[std::min(id(wx_fail), 4) - 1] : 15;
           if (!id(w_have)) wait_min = std::min<uint32_t>(wait_min, 2);
           bool due = id(wx_last_try) == 0 || millis() - id(wx_last_try) >= wait_min * 60000UL;
-          id(weather_dirty) = wanted && due;
+          // No Wi-Fi: not a try at all (no backoff step used up); it is asked as soon as Wi-Fi is back
+          id(weather_dirty) = wanted && due && ${net_up};
       - if:
           condition:
             lambda: 'return id(weather_dirty);'
@@ -2985,8 +3013,9 @@ interval:
     then:
       - if:
           condition:
-            # In fast mode the interval below does the fetching, so the two never ask back to back
-            lambda: 'return ${work_ok} && !id(fast_mode);'
+            # In fast mode the interval below does the fetching, so the two never ask back to back. A check that
+            # started less than 20 s ago (Wi-Fi catch-up, a key, a setting) is fresh enough: no second one right after.
+            lambda: 'return ${work_ok} && !id(fast_mode) && (id(fetch_last_ms) == 0 || millis() - id(fetch_last_ms) >= 20000UL);'
           then:
             - script.execute: fetch
   # Fast mode: fetch more often while a plane is inside the innermost ring. Ends at once when the view is
