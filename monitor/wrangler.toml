@@ -6,6 +6,12 @@ main = "src/index.js"
 compatibility_date = "2026-11-30"
 workers_dev = true
 
+# Workers Logs off, said out loud: new Workers get observability on by default, and its invocation logs keep
+# request details (developers.cloudflare.com/workers/observability/logs/workers-logs/). /where promises that
+# nothing about the caller or its place is kept, so nothing is collected. Errors still show in `wrangler tail`.
+[observability]
+enabled = false
+
 # No id on purpose: `wrangler deploy` creates the namespace and writes its id back here (automatic provisioning,
 # developers.cloudflare.com/workers/wrangler/configuration/#automatic-provisioning).
 [[kv_namespaces]]
@@ -15,7 +21,7 @@ id = "48e9c1cbed714e0bb411a8ebd7f51b18"
 
 # Rate limits (developers.cloudflare.com/workers/runtime-apis/bindings/rate-limit/). Counted per Cloudflare
 # location; period must be 10 or 60 s. namespace_id only has to be unique in the account.
-# Per caller IP, for /hb and /status (the status login cannot be guessed fast)
+# Per caller IP and per route (/hb, /status, /where each get their own count; the status login cannot be guessed fast)
 [[ratelimits]]
 name = "IP_LIMIT"
 namespace_id = "7301"

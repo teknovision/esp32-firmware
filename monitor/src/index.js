@@ -1,13 +1,17 @@
-// Heartbeat monitor for the boards. Two routes, everything else is 404, no CORS headers at all.
+// Heartbeat monitor for the boards. Three routes, everything else is 404, no CORS headers at all.
 //   POST /hb      a board reports how it is (header X-Board-Key, JSON body, at most 1 KB)
 //   GET  /status  HTML table of the boards (HTTP Basic auth, any user name, password STATUS_PASSWORD)
+//   GET  /where   a board with no place set asks roughly where it is (header X-Board-Key). Answers the town and
+//                 the rough latitude and longitude Cloudflare derives from the caller IP (request.cf), so the board
+//                 has a first guess for weather and planes. Stores nothing (no KV) and logs nothing about the
+//                 caller or the place.
 // Storage: Workers KV, binding HB. "hb:<id>" holds the latest report of one board; the board list is a KV list()
 // of that prefix (no shared index key: KV is eventually consistent, developers.cloudflare.com/kv/concepts/how-kv-works/,
 // so a read-modify-write index could lose a board).
 // KV free plan: 1,000 writes, 100,000 reads and 1,000 list requests a day (developers.cloudflare.com/kv/platform/
 // limits/ and /kv/platform/pricing/). One board every 30 min is 48 writes a day.
 // Rate Limiting bindings (developers.cloudflare.com/workers/runtime-apis/bindings/rate-limit/): per caller IP on
-// both routes, per board, and for all writes together. They count per Cloudflare location and only over 10 or 60 s,
+// every route, per board, and for all writes together. They count per Cloudflare location and only over 10 or 60 s,
 // so they cut bursts; the 5 min floor per board is the KV check below. A strict daily cap would need a Durable
 // Object (same page, "Strict limits"), which the free plan does not include.
 
@@ -44,13 +48,21 @@ export default {
       return text(403, "https only");
     }
     try {
-      const route = url.pathname === "/hb" && request.method === "POST" ? "hb" : url.pathname === "/status" && request.method === "GET" ? "st" : "";
+      const route =
+        url.pathname === "/hb" && request.method === "POST"
+          ? "hb"
+          : url.pathname === "/status" && request.method === "GET"
+            ? "st"
+            : url.pathname === "/where" && request.method === "GET"
+              ? "wh"
+              : "";
       if (!route) return text(404, "not found");
       // Per caller IP first, before any secret is compared or KV is touched. The IP is only a counter key here,
       // never stored.
       const ip = request.headers.get("CF-Connecting-IP") || "unknown";
       if (!(await allowed(env.IP_LIMIT, route + ":" + ip))) return text(429, "slow down");
       if (route === "hb") return await heartbeat(request, env);
+      if (route === "wh") return await where(request, env);
       return await status(request, env);
     } catch (err) {
       // Never echo details to the caller; the log keeps them
@@ -116,6 +128,42 @@ async function heartbeat(request, env) {
   const country = String(request.headers.get("CF-IPCountry") || "").replace(/[^A-Z0-9]/g, "").slice(0, 2);
   await env.HB.put(key, JSON.stringify({ ...hb, received_at: now, country }));
   return text(204, "");
+}
+
+// Rough place of the caller, from what Cloudflare puts in request.cf (city, latitude, longitude, country, each
+// "string | null" per developers.cloudflare.com/workers/runtime-apis/request/). request.cf can be missing (for
+// example in local tests), so every field is read defensively. Nothing here is stored or logged: the answer goes
+// back to the caller only.
+async function where(request, env) {
+  if (!(await sameSecret(request.headers.get("X-Board-Key") || "", env.BOARD_KEY))) return text(401, "unauthorized");
+
+  const cf = request.cf && typeof request.cf === "object" ? request.cf : {};
+  // Control characters out (the board draws the text), accents kept (the board folds them itself). Cut by code
+  // point, not UTF-16 unit, so a cut never leaves half a character.
+  const cleaned = typeof cf.city === "string" ? cf.city.replace(/\p{Cc}/gu, "").trim() : "";
+  const city = Array.from(cleaned).slice(0, 40).join("").trim();
+  const lat = coord(cf.latitude, 90);
+  const lon = coord(cf.longitude, 180);
+  // No usable guess: 204, and the board keeps asking for a place as before
+  if (!city || lat === null || lon === null) return text(204, "");
+  // Same cleaning as the country in heartbeat(), then only a full two-character code is kept
+  let cc = String(cf.country || "").replace(/[^A-Z0-9]/g, "").slice(0, 2);
+  if (cc.length !== 2) cc = "";
+  return new Response(JSON.stringify({ city, lat, lon, cc }), {
+    status: 200,
+    headers: { ...SAFE_HEADERS, "Content-Type": "application/json; charset=utf-8" },
+  });
+}
+
+// A latitude or longitude as a number inside -max..max, rounded to 2 decimals (about 1 km: IP location is not
+// more exact than that, so more digits would only suggest false precision). null = missing or not a plain number.
+function coord(v, max) {
+  let n;
+  if (typeof v === "number") n = v;
+  else if (typeof v === "string" && /^-?\d{1,3}(\.\d+)?$/.test(v.trim())) n = Number(v.trim());
+  else return null;
+  if (!Number.isFinite(n) || n < -max || n > max) return null;
+  return Math.round(n * 100) / 100;
 }
 
 // Reads the body but stops at max bytes, so a chunked body without Content-Length cannot be large. null = too big.
