@@ -100,7 +100,7 @@ A build without `web_password` fails on purpose. A local build has version `0.0.
 
 1. Flash once over USB: `esphome -s web_password 'AbCd1234AbCd1234' run devices/<device>.yaml` and pick the USB port. The key file must be at the path the device yaml names (`keys/signing_key.pem` or `keys/signing_key_rsa3072.pem`) and be the same key as in the matching GitHub secret (`OTA_SIGNING_KEY` or `OTA_SIGNING_KEY_RSA`), or the device refuses the released updates. Use the same password as in the GitHub secret `WEB_PASSWORD`, so the login stays the same after the first update.
 2. The device finds no Wi-Fi and opens the hotspot `<name>-setup` (no password). Join it with a phone. The setup page opens by itself, or go to http://192.168.4.1.
-3. Pick your Wi-Fi and enter its password. The device restarts and joins it.
+3. Pick your Wi-Fi and enter its password. The device saves it and joins it without a restart.
 4. Open `http://<name>.local` and log in (user `admin`, the web password). Fill in the config texts in the Configuration section.
    For Lighty: "Hue bridge" (IP or host name), "Hue bridge id", "Hue key" (the Hue application key), "Hue room id" (the grouped_light id of the room), "Hue Up light id" and "Hue plug light id". "Hue bridge id" is the 16 characters shown as `bridgeid` at https://discovery.meethue.com or in the Hue app. Upper or lower case both work. Until the bridge, the bridge id and the key are filled in, Lighty sends nothing to Hue and logs one warning. Fill them in in this order: bridge, then bridge id, then key.
    Changing "Hue bridge" or "Hue bridge id" later clears "Hue key" on purpose. Enter the key again after every such change.
@@ -135,6 +135,8 @@ First setup:
 4. In Location, type the town in "Find place (press Enter to search)", or set "Home latitude" and "Home longitude". Until then the board has no place (none is built into the public firmware), shows "Choose your place" and sends no location anywhere.
 
 The setup screen shows whenever the setup hotspot is up, and goes away as soon as the board is on a Wi-Fi again. A set up board whose Wi-Fi is down first shows the small "No Wi-Fi" note; once the hotspot opens (`wifi_ap_timeout`, 10 min) it shows the setup screen, worded for a new Wi-Fi ("Moved house or new router? Join this Wi-Fi").
+
+After a Wi-Fi is saved on the setup page, the frame shows a "Wi-Fi joined" screen with a QR code for its settings page, because the phone falls back to the home Wi-Fi and the setup page vanishes. It ends after 5 minutes or at any key press (that press does nothing else), and it is skipped when no place is set yet, since the "Choose your place" screen carries the same code.
 
 To move the board to another Wi-Fi: hold the first button (KEY1) for 10 seconds. The screen says "Wi-Fi forgotten", the board forgets only the saved Wi-Fi (place and settings stay) and restarts straight into the setup hotspot. Or just wait: 10 minutes after the old Wi-Fi is gone the hotspot opens by itself. KEY1, not KEY3, because KEY3 sits next to the kit's RESET button. A short press of KEY1 still zooms in, so a 10 s hold also zooms in once first.
 

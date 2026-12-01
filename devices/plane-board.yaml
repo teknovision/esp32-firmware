@@ -276,8 +276,13 @@ interval:
       - lambda: |-
           static bool keys_set = false;
           if (!keys_set) { plane_keys::setup(); keys_set = true; }
-          const uint8_t p = plane_keys::tick();
+          uint8_t p = plane_keys::tick();
           if (!id(booted)) return;   // nothing may draw before the common on_boot (-100) has run
+          // "Wi-Fi joined" screen: a press of any key only ends it. The 10 s KEY1 hold (bit 3) still resets Wi-Fi.
+          if ((p & 7) && id(setup_state) == 5) {
+            id(wifi_joined_dismiss).execute();
+            p &= 8;
+          }
           if (p & 1) id(zoom_in).execute();
           if (p & 2) id(zoom_out).execute();
           if (p & 4) id(next_view).execute();
@@ -304,6 +309,52 @@ interval:
             ever_up = true;
           }
           if (!up && was_up) down_ms = std::max<uint32_t>(millis(), 1);
+          // "Wi-Fi joined" screen (setup state 5 in common.yaml): only after a person saved a network on the setup
+          // page. The captive portal does not restart the board: handle_wifisave() hands the network to
+          // save_wifi_sta(), which writes the record and connects in place (captive_portal.cpp:63-79,
+          // wifi_component.cpp:1110-1125 in 2026.9.1). While the hotspot is up the board also keeps retrying the
+          // saved Wi-Fi (wifi_component.cpp:225-252), so "connected after the hotspot" alone cannot tell a person's
+          // save from the Wi-Fi coming back by itself. The saved record can: only a save changes it. So a digest of
+          // the record is taken when the hotspot comes up and compared when Wi-Fi comes up after it; a different
+          // record (a first save, a save after a KEY1 reset, another network or password) means a person did it.
+          // Saving the very same network and password again is not seen (that Wi-Fi would come back by itself too).
+          // The record is the one the Wi-Fi component keeps under the fixed key 88491487 when no network is in the
+          // yaml (wifi_component.cpp:665-667). Only a digest is kept, never the password, and nothing is logged.
+          {
+            static bool ap_seen = false;
+            static uint32_t rec_at_ap = 0;
+            auto rec_digest = []() -> uint32_t {
+              // One preference object for the whole run: make_preference allocates on each call
+              static ESPPreferenceObject pref = global_preferences->make_preference<wifi::SavedWifiSettings>(88491487UL, true);
+              wifi::SavedWifiSettings rec{};
+              if (!pref.load(&rec)) return 0;   // no valid record: none saved (first setup, KEY1 reset) or a failed read
+              rec.ssid[sizeof(rec.ssid) - 1] = '\0';
+              rec.password[sizeof(rec.password) - 1] = '\0';
+              const uint32_t h = fnv1_hash_extend(fnv1_hash_extend(fnv1_hash(rec.ssid), (uint8_t) 1), rec.password) | 1;
+              // Wipe the copy through a volatile pointer, so the compiler cannot drop it as a dead store
+              volatile uint8_t *wipe = reinterpret_cast<volatile uint8_t *>(&rec);
+              for (size_t i = 0; i < sizeof(rec); i++) wipe[i] = 0;
+              return h;
+            };
+            // Digest 0 means no valid record. With a network saved (has_sta()) that can only be a failed read, so the
+            // session stays unknown and never fires; with none saved (first setup, KEY1 reset) 0 is the true baseline.
+            static bool ap_known = false;
+            if (wifi::global_wifi_component->is_ap_active() && !ap_seen) {
+              ap_seen = true;
+              rec_at_ap = rec_digest();
+              ap_known = rec_at_ap != 0 || !wifi::global_wifi_component->has_sta();
+              if (!ap_known) ESP_LOGW("setup", "saved Wi-Fi record could not be read; no Wi-Fi joined screen this time");
+            }
+            if (up && !was_up && ap_seen) {
+              ap_seen = false;
+              // A connected board always has a full record, so 0 here is a failed read too: never counts as a change
+              const uint32_t rec_now = rec_digest();
+              if (ap_known && rec_now != 0 && rec_now != rec_at_ap) {
+                ESP_LOGI("setup", "Wi-Fi joined through the setup page: showing the settings page code");
+                id(wifi_joined_pending) = true;
+              }
+            }
+          }
           was_up = up;
       - script.execute:
           id: setup_update
