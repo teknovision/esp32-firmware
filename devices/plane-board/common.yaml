@@ -30,7 +30,9 @@ substitutions:
   fast_refresh_s: "30"
   # Innermost radar ring in km for the current range. One place for the drawing and the fast mode test.
   ring_step_km: "(id(range_km) <= 5 ? 2.5f : id(range_km) <= 15 ? 5.0f : 10.0f)"
-  radar_px: "192"       # radar radius in pixels, used by the drawing and by the redraw check
+  # Radar radius in pixels, used by the drawing and by the redraw check. Landscape radars sit in a 385 px column,
+  # so 192 is their limit; portrait ones get 204 of the room the footer line left (owner, 1 Dec 2026).
+  radar_px: "(id(eink).get_height() > id(eink).get_width() ? 204 : 192)"
   # Host of the main plane service. Only changed to test the fallback (an unknown host fails without asking anyone).
   adsbfi_host: "opendata.adsb.fi"
   reply_max: "49152"    # plane reply buffer in bytes (48 kB): busy hours at 25 km can reach 30 KB
@@ -88,6 +90,20 @@ esphome:
     priority: -100
     then:
       - lambda: 'id(booted) = true;'
+      - lambda: |-
+          // Was this start the first one after an update? The version last seen running is kept in its own NVS
+          // preference (a hash, never 0). A different one means a new firmware; none at all (first start of the
+          // release that brought this) counts as a normal start and stores it, so nothing odd shows.
+          auto pref = global_preferences->make_preference<uint32_t>(fnv1_hash("plane-board fw seen"), true);
+          const uint32_t fw_now = fnv1_hash("${fw_version}") | 1;
+          uint32_t seen = 0;
+          if (!pref.load(&seen) || seen == 0) {
+            pref.save(&fw_now);
+            global_preferences->sync();
+          } else if (seen != fw_now) {
+            ESP_LOGI("setup", "first start after a firmware update: Updating page until the Wi-Fi is up");
+            id(fw_new) = true;
+          }
       - script.execute: sync_settings
       # Wi-Fi is usually still joining here; then setup_update starts the first checks when it is up
       - if:
@@ -303,7 +319,7 @@ globals:
   - id: batt_pct
     type: float
     initial_value: "NAN"
-  - id: batt_state          # 0 fine (nothing on screen), 1 low (small icon in the footer), 2 empty (one calm message, no more fetches)
+  - id: batt_state          # 0 fine (nothing on screen), 1 low (small icon in the bottom right corner), 2 empty (one calm message, no more fetches)
     type: int
     initial_value: "0"
   - id: batt_empty_drawn    # the empty message is drawn once, then the screen is left alone
@@ -389,6 +405,13 @@ globals:
   - id: wake_step           # set by the 2 s animation interval: the next redraw moves the plane on, whatever the gap
     type: bool
   - id: wake_left           # a screen other than "Waking up" was drawn after it: its exit is urgent once per boot only
+    type: bool
+  # First start after a firmware update: the "Updating" page (with the circling plane) stands in for "Waking up"
+  # in every view, until the Wi-Fi is up or 10 minutes passed, so an update reads as one screen until the first
+  # real one. Set by on_boot from the version saved in its own preference, cleared by the 2 s interval below.
+  - id: fw_new
+    type: bool
+  - id: fw_page             # the last main draw was that "Updating" page (read by the display lambda)
     type: bool
   - id: ota_busy            # a firmware download runs: the "Updating" page shows and nothing draws over it
     type: bool
@@ -887,13 +910,17 @@ display:
           }
         }
       };
+      // "Updating" page, plane at step pos: before the download and again on the first start after it (fw_page)
+      auto updating_page = [&](int pos) {
+        const int cx = SW / 2, cy = SH / 2;
+        sun_plane(cx, cy - 60, 112, pos);
+        it.print(cx, cy + 10, id(f_big), ink, TextAlign::TOP_CENTER, "Updating");
+        it.print(cx, cy + 66, id(f_small), ink, TextAlign::TOP_CENTER, "New software is loading. Back in a minute");
+      };
       // Firmware download (ota_busy, set by the device file's ota on_begin): one still page, because the download
       // holds the board for a while and the old picture would look live. A good install restarts the board.
       if (id(ota_busy)) {
-        const int cx = SW / 2, cy = SH / 2;
-        sun_plane(cx, cy - 60, 112, 1);
-        it.print(cx, cy + 10, id(f_big), ink, TextAlign::TOP_CENTER, "Updating");
-        it.print(cx, cy + 66, id(f_small), ink, TextAlign::TOP_CENTER, "New software is loading. Back in a minute");
+        updating_page(1);
         return;
       }
 
@@ -958,7 +985,7 @@ display:
         int v = (int) lroundf(t);
         return to_string(v) + "°";
       };
-      // Low battery: a small outline battery with the percent at the right end of the footer, nothing otherwise
+      // Low battery: a small outline battery with the percent in the bottom right corner, nothing otherwise
       auto battery_mark = [&](int xr, int y) -> int {
         if (id(batt_state) != 1 || std::isnan(id(batt_pct))) return 0;
         char pct[8];
@@ -972,23 +999,25 @@ display:
         it.filled_rectangle(bx + 2, by + 2, fill, 7, ink);    // charge left
         return tw + 42;
       };
-      auto footer = [&](const std::string &left, const std::string &right_in) {
-        // Wi-Fi gone for a short while on a set up board: keep the picture, just say so in the corner
-        const std::string right = id(setup_state) == 1 ? (right_in.empty() ? std::string("No Wi-Fi") : "No Wi-Fi, " + right_in) : right_in;
-        // Text 16 px in from the panel edge (the review's grid); the rule stays at 10 px
-        if (portrait) {
-          it.line(10, 760, 470, 760, ink);
-          int bw = battery_mark(464, 771);
-          int rw = text_w(right, id(f_tiny));
-          it.print(16, 770, id(f_tiny), ink, fit(left, id(f_tiny), 448 - rw - bw - 14).c_str());
-          it.print(464 - bw, 770, id(f_tiny), ink, TextAlign::TOP_RIGHT, right.c_str());
-        } else {
-          it.line(10, 438, 790, 438, ink);
-          int bw = battery_mark(784, 451);
-          int rw = text_w(right, id(f_small));
-          it.print(16, 448, id(f_small), ink, fit(left, id(f_small), 768 - rw - bw - 20).c_str());
-          it.print(784 - bw, 448, id(f_small), ink, TextAlign::TOP_RIGHT, right.c_str());
+      // No footer line any more (owner, 1 Dec 2026): when all is well the bottom shows nothing. Only trouble gets a
+      // small note in the bottom right corner: Wi-Fi lost on a set up board, a failed plane check on pages with
+      // planes, low battery (battery_mark, unchanged). Every view keeps the bottom strip free for it (landscape
+      // y 448 to 478, portrait y 774 to 798, full width), so the note can be as long as the footer text was;
+      // the paper patch is only a guard.
+      auto trouble_note = [&](bool planes) {
+        // Not on "Waking up": that screen already says it is joining the Wi-Fi
+        std::string t = (id(setup_state) == 1 && !id(wake_shown)) ? "No Wi-Fi" : "";
+        if (planes && id(fail_count) > 0 && !id(status_text).empty()) {
+          // A check that failed for lack of Wi-Fi already says so: one note, not "No Wi-Fi, No Wi-Fi, ..."
+          t = (t.empty() || id(status_text).rfind("No Wi-Fi", 0) == 0) ? id(status_text) : t + ", " + id(status_text);
         }
+        if (t.empty() && (id(batt_state) != 1 || std::isnan(id(batt_pct)))) return;
+        if (portrait) it.filled_rectangle(12, 774, 457, 25, paper);
+        else it.filled_rectangle(12, 448, 777, 31, paper);
+        font::Font *f = portrait ? id(f_tiny) : id(f_small);
+        const int xr = portrait ? 464 : 784, y = portrait ? 778 : 452;
+        const int bw = battery_mark(xr, portrait ? y + 1 : y + 3);
+        if (!t.empty()) it.print(xr - bw, y, f, ink, TextAlign::TOP_RIGHT, fit(t, f, (portrait ? 448 : 768) - bw).c_str());
       };
 
       // ---------- setup and night screens (shown instead of the views) ----------
@@ -1149,6 +1178,12 @@ display:
         it.image(W / 2 - 48, cy - 130, id(wi_moon_96), ink, paper);
         it.print(W / 2, cy - 10, id(f_big), ink, TextAlign::TOP_CENTER, until);
         it.print(W / 2, cy + 46, id(f_small), ink, TextAlign::TOP_CENTER, "Press any button to wake");
+        return;
+      }
+      // First start after an update: the same page instead of "Waking up", in every view (fw_page, set by
+      // redraw_if_changed); the setup, battery, Wi-Fi reset and night screens above keep their priority
+      if (id(fw_page)) {
+        updating_page(id(wake_pos));
         return;
       }
 
@@ -1579,19 +1614,11 @@ display:
       };
       // Place the weather is for; the demo always shows a well known public name, so no home town ends up in a build
       const std::string place = (strcmp("${demo}", "false") != 0) ? std::string("Zurich") : id(place_name_v);
-      // w_at is set by the first good weather after boot; until then a miss or two is normal (Wi-Fi and TLS warming up)
-      // While weather shows: "data from HH:MM". Otherwise the short form set with the no-weather texts.
-      std::string wx_right = id(w_have) ? (id(w_at).empty() ? std::string("") : "data from " + id(w_at)) : id(wx_foot);
-      std::string plane_right = id(last_good).empty() ? "no data yet" : "data from " + id(last_good);
       // No plane to feature: is the sky empty, or is there no plane data? The second must not read as "no planes".
       // No data = no good list since boot, or three misses in a row (the radar was cleared then).
       const bool no_plane_data = !id(plane_ok_once) || id(fail_count) >= 3;
       // Zoomed out and the list is still the one for the smaller range: say a check is running, not "no planes"
       const bool checking = !no_plane_data && range > id(data_km);
-      // Portrait footers are narrow: the plane status without " within N km" (the range is in the corner)
-      const std::string plane_status = (checking && id(fail_count) == 0) ? (portrait ? std::string("checking") : "checking out to " + to_string(range) + " km")
-                                     : (portrait && id(fail_count) == 0 && !id(last_good).empty() && !id(status_short).empty())
-                                           ? id(status_short) : id(status_text);
       // No weather to show: the texts come from redraw_if_changed (wx_big, wx_small). The big line drops to the
       // smaller bold font when it does not fit the column, both lines are cut with ".." as a last resort.
       // The icon (one of the weather icons already in the build, at size px) sits centred above the two lines,
@@ -1615,21 +1642,6 @@ display:
         font::Font *bf = text_w(np_big, id(f_big)) <= w ? id(f_big) : id(f_mid);
         it.print(cx, y0 + 140, bf, ink, TextAlign::TOP_CENTER, fit(np_big, bf, w).c_str());
         it.print(cx, y0 + 195, id(f_small), ink, TextAlign::TOP_CENTER, fit(np_small, id(f_small), w).c_str());
-      };
-      // After a zoom in the list still holds planes of the bigger range: count only those inside the current range
-      auto planes_in_range = [&]() -> size_t {
-        const float range_m2 = (float) range * 1000.0f * (float) range * 1000.0f;
-        size_t c = 0;
-        for (auto &p : id(radar_pts)) if (p[0] * p[0] + p[1] * p[1] <= range_m2) c++;
-        return c;
-      };
-      // Plane status line for the footers, short when all is well
-      auto plane_count = [&]() -> std::string {
-        if (id(fail_count) > 0) return id(status_text);
-        if (checking) return "checking out to " + to_string(range) + " km";
-        if (id(last_good).empty()) return id(status_text);
-        size_t n = planes_in_range();
-        return to_string(n) + (n == 1 ? " plane" : " planes") + " within " + to_string(range) + " km";
       };
       // Short featured-plane block for the combined views: two lines, inverted when it is about to pass over
       auto plane_lines = [&](int x, int y, int w) {
@@ -1669,42 +1681,45 @@ display:
           stat(168, 182, "Height", alt_s, id(f_mid));
           stat(168, 238, "Speed", kmh_s, id(f_mid));
           stat(168, 294, "Away", away_s, id(f_mid));
+          // 20 px lower into the room the footer line left
           if (id(feat_over)) {
-            it.filled_rectangle(10, 355, 375, 72, ink);
-            it.print(22, 360, id(f_mid), paper, "OVER THE HOUSE");
-            it.print(22, 392, id(f_mid), paper, fit(when_text(true), id(f_mid), 355).c_str());
+            it.filled_rectangle(10, 375, 375, 72, ink);
+            it.print(22, 380, id(f_mid), paper, "OVER THE HOUSE");
+            it.print(22, 412, id(f_mid), paper, fit(when_text(true), id(f_mid), 355).c_str());
           }
         } else {
           no_planes(195, 40, 364);
         }
         if (!id(last_overhead).empty() && !id(feat_over))
-          it.print(16, 400, id(f_small), ink, fit("Last one over: " + id(last_overhead), id(f_small), 364).c_str());
-        it.line(395, 10, 395, 432, ink);
-        radar(598, 226, 784, 10);
+          it.print(16, 420, id(f_small), ink, fit("Last one over: " + id(last_overhead), id(f_small), 364).c_str());
+        // The radar cannot grow here (the 385 px column holds radar_px), so it is centred on the full height
+        it.line(395, 10, 395, 444, ink);
+        radar(598, 240, 784, 10);
         range_corner(784, 10);
-        footer(plane_status, plane_right);
+        trouble_note(true);
       } else if (vw == 0) {
         // ---- planes, portrait: radar on top, facts below ----
-        radar(240, 206, 464, 8);
+        // The room the footer line left: a bigger radar (radar_px 204 in portrait) and the facts 20 px lower
+        radar(240, 216, 464, 8);
         range_corner(464, 8);
-        it.line(10, 410, 470, 410, ink);
+        it.line(10, 430, 470, 430, ink);
         if (!id(feat_flight).empty()) {
-          plane_head(420);
-          it.image(16, 572, pick_silhouette(id(feat_type)), ink, paper);
-          stat(168, 574, "Height", alt_s, id(f_mid));
-          stat(320, 574, "Speed", kmh_s, id(f_mid));
-          stat(168, 630, "Away", away_s, id(f_mid));
+          plane_head(440);
+          it.image(16, 592, pick_silhouette(id(feat_type)), ink, paper);
+          stat(168, 594, "Height", alt_s, id(f_mid));
+          stat(320, 594, "Speed", kmh_s, id(f_mid));
+          stat(168, 650, "Away", away_s, id(f_mid));
           if (id(feat_over)) {
-            it.filled_rectangle(10, 706, 460, 46, ink);
-            it.print(20, 714, id(f_mid), paper, "OVER THE HOUSE");
-            it.print(460, 720, id(f_small_bold), paper, TextAlign::TOP_RIGHT, when_text(true).c_str());
+            it.filled_rectangle(10, 726, 460, 46, ink);
+            it.print(20, 734, id(f_mid), paper, "OVER THE HOUSE");
+            it.print(460, 740, id(f_small_bold), paper, TextAlign::TOP_RIGHT, when_text(true).c_str());
           }
         } else {
-          no_planes(240, 425, 448);
+          no_planes(240, 445, 448);
         }
         if (!id(last_overhead).empty() && !id(feat_over))
-          it.print(16, 720, id(f_small), ink, fit("Last one over: " + id(last_overhead), id(f_small), 448).c_str());
-        footer(plane_status, plane_right);
+          it.print(16, 740, id(f_small), ink, fit("Last one over: " + id(last_overhead), id(f_small), 448).c_str());
+        trouble_note(true);
       } else if (vw == 1 && !portrait) {
         // ---- weather, landscape (review section 1) ----
         if (id(w_have)) {
@@ -1719,37 +1734,38 @@ display:
           row(192, "Feels like", deg(id(w_now)[1]));
           row(220, "Wind", wind_text(true));
           row(248, "Rain chance", rain_now());
-          // "Today" as a section title; white space, not a rule, separates it from the rows above
-          it.print(16, 296, id(f_small_bold), ink, "Today");
-          it.print(16, 322, id(f_mid), ink, (deg(id(w_hi)) + " high   " + deg(id(w_lo)) + " low").c_str());
+          // "Today" as a section title; white space, not a rule, separates it from the rows above. The rows below
+          // the hours sit lower, spread into the room the footer line left (the note strip stays free).
+          it.print(16, 306, id(f_small_bold), ink, "Today");
+          it.print(16, 332, id(f_mid), ink, (deg(id(w_hi)) + " high   " + deg(id(w_lo)) + " low").c_str());
           if (!id(w_rise).empty()) {
-            sun_icon(true, 40, 12, 378);
-            it.print(58, 386, id(f_mid), ink, id(w_rise).c_str());
-            sun_icon(false, 40, 150, 378);
-            it.print(196, 386, id(f_mid), ink, id(w_set).c_str());
+            sun_icon(true, 40, 12, 394);
+            it.print(58, 402, id(f_mid), ink, id(w_rise).c_str());
+            sun_icon(false, 40, 150, 394);
+            it.print(196, 402, id(f_mid), ink, id(w_set).c_str());
           }
-          it.line(304, 10, 304, 428, ink);
+          it.line(304, 10, 304, 444, ink);
           hours_strip(320, 464, 12, 42, 70, 106, 56, 206, 166);
-          // Next days fill the column down to the footer, in fixed rows
+          // Next days fill the column down to the note strip, in fixed rows
           size_t n = id(w_days).size();
           if (n > 0) {
-            it.print(320, 232, id(f_small_bold), ink, days_title(n).c_str());
+            it.print(320, 236, id(f_small_bold), ink, days_title(n).c_str());
             float cw = 464.0f / n;
             for (size_t i = 0; i < n; i++) {
               auto &d = id(w_days)[i];
               int cx = 320 + (int) (cw * i + cw / 2);
-              it.print(cx, 264, id(f_small_bold), ink, TextAlign::TOP_CENTER, id(w_day_names)[i].c_str());
-              icon(kind_of(d[2], true), 56, cx - 28, 292);
-              it.print(cx - 4, 356, id(f_mid), ink, TextAlign::TOP_RIGHT, deg(d[0]).c_str());
-              it.print(cx + 2, 362, id(f_small), ink, deg(d[1]).c_str());
-              it.print(cx, 394, n <= 4 ? id(f_small) : id(f_tiny), ink, TextAlign::TOP_CENTER, rain_word(d[3], d[2]).c_str());
+              it.print(cx, 272, id(f_small_bold), ink, TextAlign::TOP_CENTER, id(w_day_names)[i].c_str());
+              icon(kind_of(d[2], true), 56, cx - 28, 304);
+              it.print(cx - 4, 370, id(f_mid), ink, TextAlign::TOP_RIGHT, deg(d[0]).c_str());
+              it.print(cx + 2, 376, id(f_small), ink, deg(d[1]).c_str());
+              it.print(cx, 412, n <= 4 ? id(f_small) : id(f_tiny), ink, TextAlign::TOP_CENTER, rain_word(d[3], d[2]).c_str());
             }
           }
         } else {
           it.print(16, 10, id(f_mid), ink, fit(place, id(f_mid), 768).c_str());
-          no_weather(400, 44, 430, 112);
+          no_weather(400, 44, 446, 112);
         }
-        footer("", wx_right);
+        trouble_note(false);
       } else if (vw == 1) {
         // ---- weather, portrait (review section 2) ----
         if (id(w_have)) {
@@ -1770,7 +1786,7 @@ display:
           it.line(10, 336, 470, 336, ink);
           hours_strip(16, 448, 348, 378, 404, 438, 40, 522, 490);
           // Rows with a shared low-to-high bar so the days compare at a glance. At most 4 rows fit above the
-          // footer at the review's 42 px step, so a fifth day (global model) is left out here.
+          // note strip, at a 46 px step now that the footer line is gone, so a fifth day (global model) is left out here.
           size_t n = std::min<size_t>(id(w_days).size(), 4);
           if (n > 0) {
             it.print(16, 546, id(f_small_bold), ink, days_title(n).c_str());
@@ -1781,7 +1797,7 @@ display:
             auto sc = [&](float t) { return bx0 + (int) ((t - tmin) / std::max(1.0f, tmax - tmin) * (bx1 - bx0)); };
             for (size_t i = 0; i < n; i++) {
               auto &d = id(w_days)[i];
-              int y = 578 + i * 42;
+              int y = 578 + i * 46;
               it.print(16, y + 9, id(f_small_bold), ink, id(w_day_names)[i].c_str());
               icon(kind_of(d[2], true), 40, 64, y);
               it.print(156, y + 9, id(f_small), ink, TextAlign::TOP_RIGHT, deg(d[1]).c_str());
@@ -1799,9 +1815,9 @@ display:
           }
         } else {
           it.print(16, 10, id(f_mid), ink, fit(place, id(f_mid), 448).c_str());
-          no_weather(240, 44, 750, 112);
+          no_weather(240, 44, 770, 112);
         }
-        footer("", wx_right);
+        trouble_note(false);
       } else if (!portrait) {
         // ---- planes and weather, landscape: weather left, radar right (review section 5) ----
         if (id(w_have)) {
@@ -1840,12 +1856,13 @@ display:
           no_weather(195, 36, 226, 56);
           it.line(10, 228, 385, 228, ink);
         }
-        it.line(10, 356, 385, 356, ink);
-        plane_lines(16, 368, 364);
-        it.line(395, 10, 395, 432, ink);
-        radar(598, 226, 784, 10);
+        // The plane lines 20 px lower and the radar centred on the full height, in the room the footer line left
+        it.line(10, 372, 385, 372, ink);
+        plane_lines(16, 388, 364);
+        it.line(395, 10, 395, 444, ink);
+        radar(598, 240, 784, 10);
         range_corner(784, 10);
-        footer(plane_count(), plane_right);
+        trouble_note(true);
       } else {
         // ---- planes and weather, portrait: weather on top, radar below (review section 6) ----
         if (id(w_have)) {
@@ -1880,13 +1897,10 @@ display:
         }
         it.line(10, 266, 470, 266, ink);
         plane_lines(16, 282, 448);
-        radar(240, 550, 464, 344);
+        // Bigger radar (radar_px 204 in portrait), 12 px lower, in the room the footer line left
+        radar(240, 562, 464, 344);
         range_corner(464, 344);
-        // Narrow footer: sun times and plane count (the range is in the corner). Credits are on the settings page.
-        std::string sun = id(w_rise).empty() ? "" : "sun " + id(w_rise) + "-" + id(w_set) + ", ";
-        size_t n = planes_in_range();
-        std::string planes = id(fail_count) > 0 ? id(status_text) : checking ? std::string("checking") : id(last_good).empty() ? id(status_text) : to_string(n) + (n == 1 ? " plane" : " planes");
-        footer(sun + planes, plane_right);
+        trouble_note(true);
       }
 
 script:
@@ -2391,7 +2405,7 @@ script:
             - lambda: 'id(pending_body) = nullptr;'
           else:
             # No Wi-Fi: no request, but the check still counts as a miss below, so after three of them the old
-            # planes are cleared as before (the footer already says "No Wi-Fi")
+            # planes are cleared as before (the corner note already says "No Wi-Fi")
             - if:
                 condition:
                   lambda: 'return ${net_up};'
@@ -3293,7 +3307,10 @@ script:
           }
           // "Waking up" in a view that shows weather: the plane circles the sun. A new such screen starts at the top
           // of the circle; a step from the 2 s interval moves it on and draws at once, without waiting for the gap.
-          waking = waking && weather_shown;
+          // The first start after an update shows the "Updating" page instead, in any view, while "Waking up" would
+          // (no Wi-Fi, under 10 minutes): same plane steps, frame budget and once-per-boot urgent exit
+          const bool fw_now_page = id(fw_new) && !(${net_up}) && millis() < 600000UL;
+          waking = (waking && weather_shown) || fw_now_page;
           if (waking && !id(wake_shown)) id(wake_pos) = 0;
           const bool frame = waking && id(wake_shown) && step_asked;
           if (frame) {
@@ -3308,19 +3325,26 @@ script:
             if (id(plane_ok_once) && id(fail_count) < 3 && id(range_km) > id(data_km)) sig += "|chk";
             sig += "|" + id(feat_flight) + "|" + id(feat_type) + "|" + to_string(id(feat_alt_m)) + "|" + to_string(id(feat_kmh)) +
                    "|" + to_string((int) (id(feat_dist_m) / 100)) + "|" + (id(feat_over) ? to_string(id(feat_over_s)) : "") +
-                   "|" + id(last_overhead) + "|" + id(status_text);
+                   "|" + id(last_overhead) + (id(plane_ok_once) ? "|ok" : "") +
+                   // status_text is on screen only as the trouble note (a failed check); when all is well it changed
+                   // with every plane count, which no longer shows. plane_ok_once picks "No planes nearby" over
+                   // "Looking for planes" when no featured plane shows.
+                   (id(fail_count) > 0 ? "|" + id(status_text) : "");
             auto rc = id(route_cache).find(id(feat_callsign));
             sig += rc == id(route_cache).end() ? "|?" : "|" + rc->second;
             const float k = ${radar_px} / (id(range_km) * 1000.0f);
             for (auto &p : id(radar_pts)) sig += "|" + to_string((int) (p[0] * k)) + "," + to_string((int) (p[1] * k));
           }
           if (weather_shown) {
-            sig += "#" + id(place_name_v) + "#" + (id(w_have) ? id(w_sig) : id(wx_big) + "|" + id(wx_small) + "|" + id(wx_foot)) + (id(wx_global) ? "g" : "m");
+            // wx_foot is no longer drawn (no footer); wx_big and wx_small carry the no-weather state
+            sig += "#" + id(place_name_v) + "#" + (id(w_have) ? id(w_sig) : id(wx_big) + "|" + id(wx_small)) + (id(wx_global) ? "g" : "m");
             if (waking) sig += "|w" + to_string(id(wake_pos));
           }
           // Battery: the low state and the percent in 5 point steps only, so the level never forces extra refreshes
           if (id(batt_state) == 1) sig += "|batt" + to_string((int) (id(batt_pct) / 5));
           if (id(setup_state) == 1) sig += "|nowifi";
+          // The "Updating" page shows none of the above: only the plane step changes it
+          if (fw_now_page) sig = "fw page|" + to_string(id(wake_pos));
           // Leaving "Waking up" is urgent, so the screen that follows it is drawn as soon as it is ready, not up to
           // min_refresh_s after the start or the last animation step. "Asking the sky" while "Waking up" is still on
           // screen keeps the marker: a plane check in the moment between Wi-Fi up and the weather answer would
@@ -3346,6 +3370,7 @@ script:
           id(force_redraw) = false;
           if (id(wake_shown) && !waking) id(wake_left) = true;
           id(wake_shown) = waking;
+          id(fw_page) = fw_now_page;
           id(eink).update();
 
 interval:
@@ -3353,8 +3378,19 @@ interval:
   # soft partial refresh, so it stops after 15 steps (30 s) on the last picture: Waveshare warns against partial
   # refresh without end. Not at night, with an empty battery, during setup, a Wi-Fi reset or a firmware download,
   # and no more once the Wi-Fi is up: then the next real screen takes over.
+  # The same tick ends the first start after an update (Wi-Fi up, or 10 minutes like "Waking up") and stores the
+  # running version then, synced to flash at once: one write per update, and a power cut before this point only
+  # shows the "Updating" page once more on the next start.
   - interval: 2s
     then:
+      - lambda: |-
+          if (!id(booted) || !id(fw_new) || !((${net_up}) || millis() >= 600000UL)) return;
+          id(fw_new) = false;
+          auto pref = global_preferences->make_preference<uint32_t>(fnv1_hash("plane-board fw seen"), true);
+          const uint32_t fw_now = fnv1_hash("${fw_version}") | 1;
+          pref.save(&fw_now);
+          global_preferences->sync();
+          ESP_LOGI("setup", "first start after the update is over: version stored");
       - if:
           condition:
             lambda: |-
