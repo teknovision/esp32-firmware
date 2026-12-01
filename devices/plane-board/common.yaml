@@ -379,6 +379,19 @@ globals:
     initial_value: "0"
   - id: force_redraw        # set by a button press or a setting change: redraw now, whatever the gap
     type: bool
+  # "Waking up" animation: a small plane circles a sun while the board joins the Wi-Fi after a start
+  - id: wake_shown          # the last draw put the "Waking up" picture on screen (a view that shows weather)
+    type: bool
+  - id: wake_pos            # the plane's place on its circle, 0 to 7 (45 degree steps, clockwise from the top)
+    type: int
+  - id: wake_frames         # animation steps drawn since boot (15 at most per boot, so a flapping Wi-Fi cannot add more)
+    type: int
+  - id: wake_step           # set by the 2 s animation interval: the next redraw moves the plane on, whatever the gap
+    type: bool
+  - id: wake_left           # a screen other than "Waking up" was drawn after it: its exit is urgent once per boot only
+    type: bool
+  - id: ota_busy            # a firmware download runs: the "Updating" page shows and nothing draws over it
+    type: bool
 
 # ---------- settings (the kit's web page shows these; the device files add the page grouping) ----------
 number:
@@ -738,6 +751,11 @@ image:
       - { id: sil_twin_small, file: plane-silhouettes/twin_small.png }
       - { id: sil_cessna, file: plane-silhouettes/cessna.png }
       - { id: sil_helicopter, file: plane-silhouettes/helicopter.png }
+      # Small copies of the airliner for the "Waking up" and "Updating" picture (sun_plane), one per box size.
+      # Images cannot be scaled at run time; resize keeps the aspect ratio (nearest pixel for this 1-bit file).
+      - { id: sil_airliner_32, file: plane-silhouettes/airliner.png, resize: 32x32 }
+      - { id: sil_airliner_18, file: plane-silhouettes/airliner.png, resize: 18x18 }
+      - { id: sil_airliner_14, file: plane-silhouettes/airliner.png, resize: 14x14 }
   # Weather icons, made by make-weather-icons.py from the drawings in mockups/gen.js. Same 1-bit rules as above.
   - platform: file
     defaults:
@@ -750,6 +768,9 @@ image:
       - { id: wi_sun_56, file: weather-icons/sun-56.png }
       - { id: wi_sun_40, file: weather-icons/sun-40.png }
       - { id: wi_sun_30, file: weather-icons/sun-30.png }
+      # Smaller suns for that picture in the 56 and 40 px boxes, from the 30 px sun, the closest size (14 px is rough)
+      - { id: wi_sun_20, file: weather-icons/sun-30.png, resize: 20x20 }
+      - { id: wi_sun_14, file: weather-icons/sun-30.png, resize: 14x14 }
       - { id: wi_partly_112, file: weather-icons/partly-112.png }
       - { id: wi_partly_96, file: weather-icons/partly-96.png }
       - { id: wi_partly_56, file: weather-icons/partly-56.png }
@@ -830,6 +851,51 @@ display:
       const int range = id(range_km);
       const bool portrait = SH > SW;
       const int vw = id(view);
+
+      // The clear-day sun icon with the airliner silhouette on a circle around it, at step pos of 8 (45 degrees
+      // each, clockwise from the top), nose along its way. size is the side of the square it fills around cx, cy:
+      // 112, 56 or 40 (the boxes of no_weather and the "Updating" page); each has its own sun and plane image.
+      // The silhouette is a top view with the nose up. Images cannot turn at run time, so the plane is turned here
+      // pixel by pixel (Image::get_pixel, nearest pixel), which works for all 8 headings with one image per size.
+      auto sun_plane = [&](int cx, int cy, int size, int pos) {
+        image::Image *sun = size >= 80 ? id(wi_sun_40) : size >= 56 ? id(wi_sun_20) : id(wi_sun_14);
+        image::Image *pl = size >= 80 ? id(sil_airliner_32) : size >= 56 ? id(sil_airliner_18) : id(sil_airliner_14);
+        // Circle radius: the plane (ink reaches about half its side) stays inside the box and clear of the sun
+        const float ro = size >= 80 ? 39.0f : size >= 56 ? 19.5f : 14.0f;
+        it.image(cx - sun->get_width() / 2, cy - sun->get_height() / 2, sun, ink, paper);
+        // The path as dots every 30 degrees on the big picture only (they clutter the small ones), left open
+        // around the plane so it stands out
+        if (size >= 80) {
+          for (int d = 0; d < 360; d += 30) {
+            if (fabsf(remainderf((float) (d - (pos & 7) * 45), 360.0f)) < 45.0f) continue;
+            const float a = d * M_PI / 180;
+            it.filled_circle(cx + ro * sinf(a), cy - ro * cosf(a), 1, ink);
+          }
+        }
+        const float a = (pos & 7) * M_PI / 4;
+        const float px = cx + ro * sinf(a), py = cy - ro * cosf(a);
+        // Heading on screen, clockwise from north: a quarter turn ahead of the place on the circle (clockwise flight)
+        const float hd = a + M_PI / 2, ch = cosf(hd), sh = sinf(hd);
+        const int w = pl->get_width(), h = pl->get_height(), r = (std::max(w, h) + 1) / 2 + 1;
+        const float c0 = (w - 1) / 2.0f, c1 = (h - 1) / 2.0f;
+        for (int dy = -r; dy <= r; dy++) {
+          for (int dx = -r; dx <= r; dx++) {
+            // Turn the screen offset back by the heading to find the image pixel (y grows downwards)
+            const int sx = (int) lroundf(c0 + dx * ch + dy * sh), sy = (int) lroundf(c1 - dx * sh + dy * ch);
+            if (pl->get_pixel(sx, sy, display::COLOR_ON, display::COLOR_OFF).is_on())
+              it.draw_pixel_at((int) lroundf(px) + dx, (int) lroundf(py) + dy, ink);
+          }
+        }
+      };
+      // Firmware download (ota_busy, set by the device file's ota on_begin): one still page, because the download
+      // holds the board for a while and the old picture would look live. A good install restarts the board.
+      if (id(ota_busy)) {
+        const int cx = SW / 2, cy = SH / 2;
+        sun_plane(cx, cy - 60, 112, 1);
+        it.print(cx, cy + 10, id(f_big), ink, TextAlign::TOP_CENTER, "Updating");
+        it.print(cx, cy + 66, id(f_small), ink, TextAlign::TOP_CENTER, "New software is loading. Back in a minute");
+        return;
+      }
 
       // Battery empty: one calm message over the whole screen. E-paper keeps its last picture without power,
       // so old planes or weather must not stay on the wall looking live.
@@ -1533,7 +1599,9 @@ display:
       auto no_weather = [&](int cx, int top, int bottom, int size) {
         const int mw = 2 * std::min(cx, SW - cx) - 16;
         const int y0 = top + std::max(0, (bottom - top - (size + 8 + 40 + 26)) / 2);
-        icon(id(wx_icon), size, cx - size / 2, y0);
+        // "Waking up" gets the plane circling the sun (moved on by the 2 s animation interval) in the icon's place
+        if (id(wake_shown)) sun_plane(cx, y0 + size / 2, size, id(wake_pos));
+        else icon(id(wx_icon), size, cx - size / 2, y0);
         font::Font *bf = text_w(id(wx_big), id(f_mid)) <= mw ? id(f_mid) : id(f_small_bold);
         it.print(cx, y0 + size + 8, bf, ink, TextAlign::TOP_CENTER, fit(id(wx_big), bf, mw).c_str());
         it.print(cx, y0 + size + 48, id(f_small), ink, TextAlign::TOP_CENTER, fit(id(wx_small), id(f_small), mw).c_str());
@@ -3091,11 +3159,29 @@ script:
   - id: redraw_if_changed
     then:
       - lambda: |-
+          // One animation step per request of the 2 s interval: taken below or dropped, never kept for later
+          const bool step_asked = id(wake_step);
+          id(wake_step) = false;
+          // Firmware download (ota on_begin in the device file): the "Updating" page once, then nothing draws over
+          // it until on_error clears ota_busy and forces a redraw
+          if (id(ota_busy)) {
+            if (id(last_drawn) == "updating") return;
+            id(last_drawn) = "updating";
+            // Leaving "Waking up" for any screen uses up its one urgent exit, so a later one waits the gap
+            if (id(wake_shown)) id(wake_left) = true;
+            id(wake_shown) = false;
+            id(force_redraw) = false;
+            id(last_refresh_ms) = std::max<uint32_t>(millis(), 1);
+            id(eink).update();
+            return;
+          }
           // Wi-Fi reset: draw the note once, the restart follows
           if (id(wifi_reset_note)) {
             if (id(last_drawn) == "wifi reset") return;
             id(last_drawn) = "wifi reset";
             id(force_redraw) = false;
+            if (id(wake_shown)) id(wake_left) = true;
+            id(wake_shown) = false;
             id(last_refresh_ms) = std::max<uint32_t>(millis(), 1);
             id(eink).update();
             return;
@@ -3106,6 +3192,8 @@ script:
             id(batt_empty_drawn) = true;
             id(last_drawn) = "battery empty";
             id(force_redraw) = false;
+            if (id(wake_shown)) id(wake_left) = true;
+            id(wake_shown) = false;
             id(last_refresh_ms) = std::max<uint32_t>(millis(), 1);
             id(eink).update();
             return;
@@ -3121,6 +3209,8 @@ script:
             if (ssig == id(last_drawn) && !id(force_redraw)) return;
             id(last_drawn) = ssig;
             id(force_redraw) = false;
+            if (id(wake_shown)) id(wake_left) = true;
+            id(wake_shown) = false;
             id(last_refresh_ms) = std::max<uint32_t>(millis(), 1);
             id(eink).update();
             return;
@@ -3131,6 +3221,8 @@ script:
             id(night_drawn) = true;
             id(last_drawn) = "night";
             id(force_redraw) = false;
+            if (id(wake_shown)) id(wake_left) = true;
+            id(wake_shown) = false;
             id(last_refresh_ms) = std::max<uint32_t>(millis(), 1);
             id(eink).update();
             return;
@@ -3147,6 +3239,7 @@ script:
           const bool planes_shown = vw != 1, weather_shown = vw != 0;
           // No-weather texts (owner's wording, 2026-11-30). Picked here, right before the draw, so the signature
           // below holds exactly what the screen will say and a new reason or next-try time redraws it (within the gap).
+          bool waking = false, asking = false;
           if (!id(w_have)) {
             // Next try as HH:MM, fixed when the try failed (wx_next_ts), so it cannot shift between redraws
             std::string at;
@@ -3163,6 +3256,7 @@ script:
               // start that is normal (still joining); after 10 min of uptime it is a real outage, so say so.
               id(wx_icon) = 1;
               if (millis() < 600000UL) {
+                waking = true;
                 id(wx_big) = "Waking up";
                 id(wx_small) = "Joining the Wi-Fi, the weather follows in a minute";
                 id(wx_foot) = "joining the Wi-Fi";
@@ -3178,6 +3272,7 @@ script:
               // first wanted hours after boot, or a new place) it is the neutral line
               const bool just_booted = !id(wx_ok_once) && millis() < 600000UL;
               id(wx_small) = just_booted ? "Just restarted. The forecast is on its way" : "The forecast is on its way";
+              asking = just_booted;
               id(wx_foot) = "asking the sky";
             } else if (id(wx_fail) < 3 && !id(wx_ok_once)) {
               // A miss or two before any weather came: shy sky, with the time of the next try. Without a clock no
@@ -3196,6 +3291,15 @@ script:
               id(wx_foot) = "trying again";
             }
           }
+          // "Waking up" in a view that shows weather: the plane circles the sun. A new such screen starts at the top
+          // of the circle; a step from the 2 s interval moves it on and draws at once, without waiting for the gap.
+          waking = waking && weather_shown;
+          if (waking && !id(wake_shown)) id(wake_pos) = 0;
+          const bool frame = waking && id(wake_shown) && step_asked;
+          if (frame) {
+            id(wake_pos) = (id(wake_pos) + 1) % 8;
+            id(wake_frames)++;
+          }
           // Only what this view shows goes into the signature; the data times are left out on purpose, so a
           // quiet sky never refreshes the e-paper just for the clock (a failed check changes the status instead)
           std::string sig = to_string(vw) + "|" + to_string(id(range_km));
@@ -3212,13 +3316,21 @@ script:
           }
           if (weather_shown) {
             sig += "#" + id(place_name_v) + "#" + (id(w_have) ? id(w_sig) : id(wx_big) + "|" + id(wx_small) + "|" + id(wx_foot)) + (id(wx_global) ? "g" : "m");
+            if (waking) sig += "|w" + to_string(id(wake_pos));
           }
           // Battery: the low state and the percent in 5 point steps only, so the level never forces extra refreshes
           if (id(batt_state) == 1) sig += "|batt" + to_string((int) (id(batt_pct) / 5));
           if (id(setup_state) == 1) sig += "|nowifi";
-          std::string urgent = (planes_shown ? id(feat_flight) + (id(feat_over) ? "|over" : "|") : "") + (id(batt_state) == 1 ? "|low" : "");
+          // Leaving "Waking up" is urgent, so the screen that follows it is drawn as soon as it is ready, not up to
+          // min_refresh_s after the start or the last animation step. "Asking the sky" while "Waking up" is still on
+          // screen keeps the marker: a plane check in the moment between Wi-Fi up and the weather answer would
+          // otherwise use the urgent draw for it and hold the weather back for the whole gap. Only the first exit
+          // after boot: with a flapping Wi-Fi, later "Waking up" screens follow the normal gap again.
+          const bool wake_mark = !id(wake_left) && (waking || (asking && weather_shown && id(wake_shown)));
+          std::string urgent = (planes_shown ? id(feat_flight) + (id(feat_over) ? "|over" : "|") : "") + (id(batt_state) == 1 ? "|low" : "") +
+                               (wake_mark ? "|wake" : "");
 
-          bool force = id(force_redraw);
+          bool force = id(force_redraw) || frame;
           if (sig == id(last_drawn) && !force) return;
           uint32_t now = millis();
           // Fast mode (a plane inside the innermost ring, planes on screen) allows a shorter gap
@@ -3232,9 +3344,25 @@ script:
           id(last_urgent) = urgent;
           id(last_refresh_ms) = now == 0 ? 1 : now;
           id(force_redraw) = false;
+          if (id(wake_shown) && !waking) id(wake_left) = true;
+          id(wake_shown) = waking;
           id(eink).update();
 
 interval:
+  # "Waking up" animation: one step of the plane around the sun every 2 s while that screen shows. Each step is a
+  # soft partial refresh, so it stops after 15 steps (30 s) on the last picture: Waveshare warns against partial
+  # refresh without end. Not at night, with an empty battery, during setup, a Wi-Fi reset or a firmware download,
+  # and no more once the Wi-Fi is up: then the next real screen takes over.
+  - interval: 2s
+    then:
+      - if:
+          condition:
+            lambda: |-
+              return id(booted) && id(wake_shown) && id(wake_frames) < 15 && !(${net_up}) && !id(ota_busy) &&
+                     !id(night_active) && id(batt_state) != 2 && id(setup_state) < 2 && !id(wifi_reset_note);
+          then:
+            - lambda: 'id(wake_step) = true;'
+            - script.execute: redraw_if_changed
   # No fetching while the battery is empty, at night, during setup or without a place (see work_ok at the top)
   - interval: ${check_every}
     then:

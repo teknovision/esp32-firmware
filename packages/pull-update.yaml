@@ -29,6 +29,8 @@ http_request:
 # firmware from anyone on the LAN.
 ota:
   - platform: http_request
+    # Only a name, so a device file can add its own on_begin / on_error with "id: !extend ota_pull"
+    id: ota_pull
 
 update:
   - platform: http_request

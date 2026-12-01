@@ -90,6 +90,31 @@ logger:
 
 # OTA, Wi-Fi, captive portal and http_request come from the two shared packages above.
 
+# "Updating" page (common.yaml) while a firmware download runs. Both ways an install starts (Auto update's
+# update.perform and the Install button on the web page, which defers perform() to the main loop) end in
+# OtaHttpRequestComponent::flash() on the main loop, which sends OTA_STARTED and only then calls do_ota_()
+# (ota_http_request.cpp:41-46 in 2026.9.1; the trigger runs its actions at once, ota/automation.h:27-31). So the
+# page is drawn right before the download. A good install restarts the board; any failure ends in OTA_ERROR
+# (:57-63), which brings the normal screen back. The refresh feeds the loop watchdog while the panel is busy
+# (waveshare_epaper.cpp:4157-4173), so it cannot trip it.
+ota:
+  - id: !extend ota_pull
+    on_begin:
+      - lambda: |-
+          // Never draw before the common on_boot has run: the display buffer may not exist yet
+          if (!id(booted)) return;
+          id(ota_busy) = true;
+          id(redraw_if_changed).execute();
+    on_error:
+      - lambda: |-
+          if (!id(ota_busy)) return;
+          id(ota_busy) = false;
+          // The page drew over the night and battery screens, which are drawn only once: let them draw again
+          id(night_drawn) = false;
+          id(batt_empty_drawn) = false;
+          id(force_redraw) = true;
+          id(redraw_if_changed).execute();
+
 time:
   - platform: sntp
     id: sntp_time
