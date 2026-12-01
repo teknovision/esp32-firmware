@@ -9,7 +9,8 @@
 #
 # ACCEPTED RISK: the "${name}-setup" hotspot is OPEN (no password). Only the Wi-Fi setup pages of the captive
 # portal (including /wifisave) skip the web login, so anyone near the device can join it and set a different
-# Wi-Fi. A firmware upload on the hotspot is behind the web login AND must be signed with our key.
+# Wi-Fi. A firmware upload on the hotspot is behind the web login (not on the plane board, which removes the login)
+# AND must be signed with our key.
 # It only appears when no Wi-Fi is saved (at once) or after the saved Wi-Fi has been down for wifi_ap_timeout.
 # A device moved to a foreign Wi-Fi this way talks to whatever answers there, so device secrets can leak (for
 # Lighty the Hue key). Kept on purpose (owner decision 26 Nov 2026): a Wi-Fi change needs no cable.

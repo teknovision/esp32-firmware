@@ -53,6 +53,9 @@ substitutions:
   paper: COLOR_OFF
   # "true" = the first-boot place above is a real place. The gift build sets "false" and leaves the place empty,
   # so the board shows the "Choose your place" screen and sends no location anywhere until a place is found.
+  # With no place set, the kit build (plane-board.yaml, guess_place) asks our own Worker once per Wi-Fi connect for
+  # a rough town. The Worker sees the board's internet address like any server does, stores and logs nothing, and
+  # answers with a town and coordinates rounded to 2 decimals; "Find place" overwrites that guess.
   place_known: "false"   # no place built in, so the board asks for one until it is set
   # Fetches and redraws run only when all of this holds: battery not empty, not asleep for the night, Wi-Fi set up,
   # and a real place known (without a place there is nothing sensible to ask the APIs)
@@ -378,7 +381,8 @@ globals:
   - id: wifi_joined_ms      # millis() when the "Wi-Fi joined" screen first showed on the Wi-Fi, 0 = not yet
     type: uint32_t
     initial_value: "0"
-  # True once a real place is known (found by "Find place" or typed latitude and longitude). Kept across reboots.
+  # True once a real place is known (found by "Find place", typed latitude and longitude, or the kit's place guess).
+  # Kept across reboots.
   # This, not 0,0 coordinates, decides whether a place is set.
   - id: place_ok
     type: bool

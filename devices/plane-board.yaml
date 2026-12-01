@@ -7,7 +7,9 @@
 # at the exact second we look. Instead each plane's heading and speed give the closest point it will reach to the house.
 #
 # No secrets in this file. Wi-Fi is entered once through the open "plane-board-setup" hotspot, the place on the
-# web page (http://plane-board.local, section Location). Firmware updates are pulled from GitHub Pages.
+# web page (http://plane-board.local, section Location). Until a place is set, a build with the heartbeat key asks
+# our own Worker once per Wi-Fi connect for a rough town (guess_place below), as a first guess that "Find place"
+# overwrites. Firmware updates are pulled from GitHub Pages.
 # Do NOT rename any entity: stored settings are found by the entity name.
 #
 # The data fetch, maths and drawing live in plane-board/common.yaml (with its images and keys.h). That folder holds
@@ -33,17 +35,22 @@ substitutions:
   # Heartbeat to the monitor Worker (monitor/ in this repo). Empty = no heartbeat. The key is NOT set here: it comes
   # from the build like web_password (CI secret HB_KEY, "-s hb_key ..."); a build without it sends nothing.
   hb_url: "https://board-heartbeat.mgwmczb9hk.workers.dev/hb"
-  # When a heartbeat may run (C++ expression, used by the wait and again right before the request, because a
-  # wait_until that times out still goes on to the next action, core/base_automation.h:535-549 in 2026.9.1):
-  # booted, Wi-Fi up, no plane, weather, route, place or setting script running, and 3 to 18 s after a plane check
-  # (the next 30 s check is then at least 12 s away) or 45 s or more since one (plane checks not running: night,
-  # no place, empty battery).
-  hb_window_ok: >-
+  # Place guess from the same Worker (guess_place below), sent with the same key. Empty = no guess.
+  where_url: "https://board-heartbeat.mgwmczb9hk.workers.dev/where"
+  # A quiet moment for a request to our Worker (C++ expression, used by the wait and again right before the
+  # request, because a wait_until that times out still goes on to the next action, core/base_automation.h:535-549
+  # in 2026.9.1): booted, Wi-Fi up, no plane, weather, route, place or setting script running, and 3 to 18 s after
+  # a plane check (the next 30 s check is then at least 12 s away) or 45 s or more since one (plane checks not
+  # running: night, no place, empty battery).
+  quiet_ok: >-
     (id(booted) && wifi::global_wifi_component->is_connected() &&
     !id(fetch).is_running() && !id(fetch_weather).is_running() && !id(fetch_weather_if_due).is_running() &&
     !id(setting_changed).is_running() && !id(lookup_route).is_running() && !id(geocode).is_running() &&
     ([]() { const uint32_t g = id(fetch_last_ms) == 0 ? UINT32_MAX : millis() - id(fetch_last_ms);
     return (g >= 3000 && g <= 18000) || g >= 45000; })())
+  # When a heartbeat may run: a quiet moment and no place guess waiting or asking. The heartbeat gives way to the
+  # guess, never the other way round: guess_place waits on quiet_ok only, so neither can wait on the other.
+  hb_window_ok: "(${quiet_ok} && !id(guess_place).is_running())"
 
 packages:
   pull_update: !include ../packages/pull-update.yaml
@@ -85,8 +92,8 @@ psram:
 
 logger:
 
-# No native API on purpose (same reason as the room light, see the README): the web page with its login is the
-# only way in, and there is no 15 min "no client" reboot.
+# No native API on purpose (same reason as the room light, see the README): the web page is the only way in, and
+# there is no 15 min "no client" reboot. This board's page has no login (see web_server below).
 
 # OTA, Wi-Fi, captive portal and http_request come from the two shared packages above.
 
@@ -193,6 +200,11 @@ sensor:
     on_value:
       - script.execute: { id: battery_update, pct: !lambda 'return x;' }
 
+globals:
+  - id: guess_tries         # place guesses sent since boot (guess_place), at most 3
+    type: int
+    initial_value: "0"
+
 script:
   # Wi-Fi reset (KEY1 held 10 s): show the note, let the e-paper finish, forget only the saved Wi-Fi, restart.
   # With no Wi-Fi saved the next boot opens the setup hotspot at once and shows the setup screen. Place and every
@@ -227,10 +239,11 @@ script:
       - logger.log: "Wi-Fi is up: checking for new firmware"
       - update.check: firmware_update
   # Heartbeat: board name plus the last 3 MAC bytes, firmware, uptime, last reset reason, weather and plane misses
-  # in a row, battery, Wi-Fi signal and free RAM. No place, no Wi-Fi name, no IP address. Every 30 min and 60 s
-  # after the first Wi-Fi connect. The request blocks the main loop for up to the 10 s http timeout, so it waits
-  # up to 60 s for hb_window_ok (right after a plane check, or a quiet board, nothing else running). The same test
-  # runs again right before the request, so a wait that timed out skips this round.
+  # in a row, battery, Wi-Fi signal and free RAM. No place, no Wi-Fi name, no IP address (the place guess below is
+  # its own request). Every 30 min and 60 s after the first Wi-Fi connect. The request blocks the main loop for up
+  # to the 10 s http timeout, so it waits up to 60 s for hb_window_ok (right after a plane check, or a quiet board,
+  # nothing else running, no place guess). The same test runs again right before the request, so a wait that timed
+  # out skips this round.
   - id: heartbeat_soon
     mode: single
     then:
@@ -294,6 +307,101 @@ script:
                 on_error:
                   then:
                     - logger.log: { level: WARN, tag: heartbeat, format: "no answer from the monitor" }
+  # Place guess for a board with no place yet, so a new board shows its town instead of "Choose your place" until
+  # someone types one into "Find place". Our Worker (where_url) sees the board's internet address like any server
+  # does, stores and logs nothing, and answers with a town and its coordinates rounded to 2 decimals. Only for a
+  # build with the heartbeat key and a where_url, never in a demo build, never once a place is set. One try per
+  # Wi-Fi connect, 20 s after it, at most 3 tries per boot (guess_tries), so a Worker that keeps saying no costs
+  # little. The request blocks the main loop like the heartbeat, so it waits up to 60 s for quiet_ok and tests it
+  # again right before sending.
+  - id: guess_place_soon
+    mode: single
+    then:
+      - delay: 20s
+      - script.execute: guess_place
+  - id: guess_place
+    mode: single
+    then:
+      - if:
+          condition:
+            lambda: |-
+              static const char key[] = "${ hb_key if hb_key is defined else '' }";
+              return !id(place_ok) && key[0] != '\0' && strlen("${where_url}") != 0 &&
+                     strcmp("${demo}", "false") == 0 && id(guess_tries) < 3;
+          then:
+            - wait_until:
+                condition:
+                  lambda: 'return ${quiet_ok};'
+                timeout: 60s
+            - if:
+                condition:
+                  lambda: |-
+                    // A place typed during the wait wins; a wait that timed out skips this connect
+                    if (id(place_ok)) return false;
+                    if (!(${quiet_ok})) {
+                      ESP_LOGD("place", "no quiet moment within 60 s, no place guess this time");
+                      return false;
+                    }
+                    id(guess_tries)++;
+                    return true;
+                then:
+                  - http_request.get:
+                      url: !lambda 'return std::string("${where_url}");'
+                      request_headers:
+                        X-Board-Key: "${ hb_key if hb_key is defined else '' }"
+                      capture_response: true
+                      max_response_buffer_size: 512B
+                      on_response:
+                        then:
+                          - lambda: |-
+                              const int st = response->status_code;
+                              if (st != 200) {
+                                if (st == 204) ESP_LOGI("place", "place guess: the Worker has no guess");
+                                else if (st == 401) ESP_LOGW("place", "place guess: the Worker refused the key");
+                                else if (st == 429) ESP_LOGW("place", "place guess: the Worker asked to slow down");
+                                else ESP_LOGW("place", "place guess failed (HTTP %d)", st);
+                                return;
+                              }
+                              std::string city;
+                              float lat = NAN, lon = NAN;
+                              json::parse_json(body, [&](JsonObject root) -> bool {
+                                if (root["city"].is<const char *>()) {
+                                  city = root["city"].as<std::string>();
+                                  if (city.size() > 40) {   // the place name holds 40 bytes at most
+                                    size_t n = 40;         // cut on a character start, never inside an accent
+                                    while (n > 0 && ((unsigned char) city[n] & 0xC0) == 0x80) n--;
+                                    city.resize(n);
+                                  }
+                                }
+                                if (root["lat"].is<float>()) lat = root["lat"].as<float>();
+                                if (root["lon"].is<float>()) lon = root["lon"].as<float>();
+                                return true;
+                              });
+                              // Check the guess fully BEFORE writing anything, as geocode does. 0,0 is refused too:
+                              // it is the "no place" first-boot value, never a town.
+                              const bool lat_ok = std::isfinite(lat) && lat >= -90 && lat <= 90;
+                              const bool lon_ok = std::isfinite(lon) && lon >= -180 && lon <= 180;
+                              if (city.empty() || !lat_ok || !lon_ok || (lat == 0 && lon == 0)) {
+                                ESP_LOGW("place", "place guess: the answer was not a usable place, nothing changed");
+                                return;
+                              }
+                              // "Find place" may have been used while the request was out: a typed place always wins
+                              if (id(place_ok)) return;
+                              // Same steps as geocode's success path (common.yaml): write all three under the
+                              // geo_busy guard, then one setting change, kind 0. That one change folds the accents
+                              // of the name (sync_settings), sets place_ok, starts the radar and weather afresh,
+                              // refetches and redraws, so screen and page end up as after a "Find place".
+                              id(geo_busy) = true;
+                              id(set_lat).make_call().set_value(lat).perform();
+                              id(set_lon).make_call().set_value(lon).perform();
+                              id(set_place).make_call().set_value(city).perform();
+                              id(geo_busy) = false;
+                              id(geo_status).publish_state("Guessed from the internet address: " + city +
+                                                           ". Type your town in Find place for the exact spot.");
+                              id(setting_changed).execute(0);
+                      on_error:
+                        then:
+                          - logger.log: { level: WARN, tag: place, format: "place guess: no answer from the Worker" }
 
 interval:
   - interval: 20ms
@@ -331,6 +439,8 @@ interval:
             if (due && id(booted)) id(update_check_soon).execute();
             // First heartbeat 60 s after the first connect, so the monitor sees a restart quickly
             if (!ever_up) id(heartbeat_soon).execute();
+            // Place guess 20 s after each connect while no place is set (guess_place tests the rest)
+            if (!id(place_ok)) id(guess_place_soon).execute();
             ever_up = true;
           }
           if (!up && was_up) down_ms = std::max<uint32_t>(millis(), 1);
@@ -417,8 +527,15 @@ interval:
 # Settings page on the home network: http://plane-board.local/ (or the board's IP address).
 # It shows the settings below in groups (Location, Radar, View, Weather, Night, Advanced, About) plus the "Last
 # lookup" line of the place search; the buttons and other internal parts are hidden.
-# The login (user admin, the web password), ota: false and local: true come from runtime-wifi.yaml.
+# ota: false and local: true come from runtime-wifi.yaml. The login from there is REMOVED for this board (owner's
+# choice, 2026-12-01): the built-in password is one nobody but the builder can know, so a person given the board
+# could never open its own settings page. The page holds no key or secret (place, view, radar and night settings
+# only), has no firmware upload (ota: false) and updates must be signed. Accepted risk: anyone on the same Wi-Fi
+# can change those settings, and a website opened on that Wi-Fi can read them (home coordinates too) through
+# /events, which ESPHome 2026.9.1 serves to every origin. Details in the README, "Accepted risks". The room light
+# keeps its login (it holds the Hue key).
 web_server:
+  auth: !remove
   port: 80
   version: 3
   log: false           # no log stream on the page
