@@ -282,6 +282,9 @@ globals:
   - id: plane_ok_once       # true once any plane list arrived since boot (does not need the clock, unlike last_good)
     type: bool
     initial_value: "false"
+  - id: data_km             # radar range in km the plane list on the board was asked for, 0 = none; a bigger range_km means the list does not cover the screen yet
+    type: int
+    initial_value: "0"
   - id: wx_icon             # weather icon kind drawn above wx_big (1 partly cloudy, 2 cloud, 3 rain)
     type: int
     initial_value: "1"
@@ -1514,8 +1517,14 @@ display:
       // While weather shows: "data from HH:MM". Otherwise the short form set with the no-weather texts.
       std::string wx_right = id(w_have) ? (id(w_at).empty() ? std::string("") : "data from " + id(w_at)) : id(wx_foot);
       std::string plane_right = id(last_good).empty() ? "no data yet" : "data from " + id(last_good);
+      // No plane to feature: is the sky empty, or is there no plane data? The second must not read as "no planes".
+      // No data = no good list since boot, or three misses in a row (the radar was cleared then).
+      const bool no_plane_data = !id(plane_ok_once) || id(fail_count) >= 3;
+      // Zoomed out and the list is still the one for the smaller range: say a check is running, not "no planes"
+      const bool checking = !no_plane_data && range > id(data_km);
       // Portrait footers are narrow: the plane status without " within N km" (the range is in the corner)
-      const std::string plane_status = (portrait && id(fail_count) == 0 && !id(last_good).empty() && !id(status_short).empty())
+      const std::string plane_status = (checking && id(fail_count) == 0) ? (portrait ? std::string("checking") : "checking out to " + to_string(range) + " km")
+                                     : (portrait && id(fail_count) == 0 && !id(last_good).empty() && !id(status_short).empty())
                                            ? id(status_short) : id(status_text);
       // No weather to show: the texts come from redraw_if_changed (wx_big, wx_small). The big line drops to the
       // smaller bold font when it does not fit the column, both lines are cut with ".." as a last resort.
@@ -1529,11 +1538,8 @@ display:
         it.print(cx, y0 + size + 8, bf, ink, TextAlign::TOP_CENTER, fit(id(wx_big), bf, mw).c_str());
         it.print(cx, y0 + size + 48, id(f_small), ink, TextAlign::TOP_CENTER, fit(id(wx_small), id(f_small), mw).c_str());
       };
-      // No plane to feature: is the sky empty, or is there no plane data? The second must not read as "no planes".
-      // No data = no good list since boot, or three misses in a row (the radar was cleared then).
-      const bool no_plane_data = !id(plane_ok_once) || id(fail_count) >= 3;
-      const std::string np_big = !no_plane_data ? std::string("No planes nearby") : id(fail_count) == 0 ? std::string("Looking for planes") : std::string("No plane data");
-      const std::string np_small = !no_plane_data ? "Nothing in the air within " + to_string(range) + " km"
+      const std::string np_big = checking ? std::string("Looking for planes") : !no_plane_data ? std::string("No planes nearby") : id(fail_count) == 0 ? std::string("Looking for planes") : std::string("No plane data");
+      const std::string np_small = checking ? (id(fail_count) > 0 ? id(fail_why) : "Checking out to " + to_string(range) + " km") : !no_plane_data ? "Nothing in the air within " + to_string(range) + " km"
                                  : id(fail_count) == 0 ? std::string("First check on its way") : id(fail_why);
       // Full planes view without a featured plane: airliner silhouette (130 px, the only size) above the two lines
       auto no_planes = [&](int cx, int y0, int w) {
@@ -1542,17 +1548,26 @@ display:
         it.print(cx, y0 + 140, bf, ink, TextAlign::TOP_CENTER, fit(np_big, bf, w).c_str());
         it.print(cx, y0 + 195, id(f_small), ink, TextAlign::TOP_CENTER, fit(np_small, id(f_small), w).c_str());
       };
+      // After a zoom in the list still holds planes of the bigger range: count only those inside the current range
+      auto planes_in_range = [&]() -> size_t {
+        const float range_m2 = (float) range * 1000.0f * (float) range * 1000.0f;
+        size_t c = 0;
+        for (auto &p : id(radar_pts)) if (p[0] * p[0] + p[1] * p[1] <= range_m2) c++;
+        return c;
+      };
       // Plane status line for the footers, short when all is well
       auto plane_count = [&]() -> std::string {
-        if (id(fail_count) > 0 || id(last_good).empty()) return id(status_text);
-        size_t n = id(radar_pts).size();
+        if (id(fail_count) > 0) return id(status_text);
+        if (checking) return "checking out to " + to_string(range) + " km";
+        if (id(last_good).empty()) return id(status_text);
+        size_t n = planes_in_range();
         return to_string(n) + (n == 1 ? " plane" : " planes") + " within " + to_string(range) + " km";
       };
       // Short featured-plane block for the combined views: two lines, inverted when it is about to pass over
       auto plane_lines = [&](int x, int y, int w) {
         if (id(feat_flight).empty()) {
           // Too little room for a 130 px silhouette here: text only, but it says when there is no plane data
-          const std::string l1 = !no_plane_data ? "No planes within " + to_string(range) + " km" : np_big + ": " + np_small;
+          const std::string l1 = checking && id(fail_count) == 0 ? "Looking for planes out to " + to_string(range) + " km" : !no_plane_data ? "No planes within " + to_string(range) + " km" : np_big + ": " + np_small;
           it.print(x, y, id(f_small_bold), ink, fit(l1, id(f_small_bold), w).c_str());
           if (!id(last_overhead).empty()) it.print(x, y + 28, id(f_small), ink, fit("Last one over: " + id(last_overhead), id(f_small), w).c_str());
           return;
@@ -1801,8 +1816,8 @@ display:
         range_corner(464, 344);
         // Narrow footer: sun times and plane count (the range is in the corner). Credits are on the settings page.
         std::string sun = id(w_rise).empty() ? "" : "sun " + id(w_rise) + "-" + id(w_set) + ", ";
-        size_t n = id(radar_pts).size();
-        std::string planes = (id(fail_count) > 0 || id(last_good).empty()) ? id(status_text) : to_string(n) + (n == 1 ? " plane" : " planes");
+        size_t n = planes_in_range();
+        std::string planes = id(fail_count) > 0 ? id(status_text) : checking ? std::string("checking") : id(last_good).empty() ? id(status_text) : to_string(n) + (n == 1 ? " plane" : " planes");
         footer(sun + planes, plane_right);
       }
 
@@ -2126,6 +2141,7 @@ script:
             // A home typed or found counts as a real place from now on (the gift build starts without one)
             id(place_ok) = true;
             // A new home makes every stored position wrong: start the radar and the weather afresh
+            id(data_km) = 0;   // the list covers nothing now
             id(radar_pts).clear();
             id(radar_hex).clear();
             id(trails).clear();
@@ -2539,6 +2555,8 @@ script:
           }
           id(fetch_ok) = true;
           id(plane_ok_once) = true;
+          // The http request blocks, so range_km cannot change between the request and this line
+          id(data_km) = id(range_km);
 
           std::sort(air.begin(), air.end(), [](const P &p, const P &q) { return p.dist < q.dist; });
           if (air.size() > 25) air.resize(25);   // keeps memory and drawing time bounded on busy days
@@ -3182,6 +3200,8 @@ script:
           // quiet sky never refreshes the e-paper just for the clock (a failed check changes the status instead)
           std::string sig = to_string(vw) + "|" + to_string(id(range_km));
           if (planes_shown) {
+            // Mirrors `checking` in the display lambda, so the screen redraws when the check ends
+            if (id(plane_ok_once) && id(fail_count) < 3 && id(range_km) > id(data_km)) sig += "|chk";
             sig += "|" + id(feat_flight) + "|" + id(feat_type) + "|" + to_string(id(feat_alt_m)) + "|" + to_string(id(feat_kmh)) +
                    "|" + to_string((int) (id(feat_dist_m) / 100)) + "|" + (id(feat_over) ? to_string(id(feat_over_s)) : "") +
                    "|" + id(last_overhead) + "|" + id(status_text);
