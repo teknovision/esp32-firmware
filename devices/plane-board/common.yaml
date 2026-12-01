@@ -974,7 +974,7 @@ display:
       };
       auto footer = [&](const std::string &left, const std::string &right_in) {
         // Wi-Fi gone for a short while on a set up board: keep the picture, just say so in the corner
-        const std::string right = id(setup_state) == 1 ? "No Wi-Fi, " + right_in : right_in;
+        const std::string right = id(setup_state) == 1 ? (right_in.empty() ? std::string("No Wi-Fi") : "No Wi-Fi, " + right_in) : right_in;
         // Text 16 px in from the panel edge (the review's grid); the rule stays at 10 px
         if (portrait) {
           it.line(10, 760, 470, 760, ink);
@@ -3259,7 +3259,7 @@ script:
                 waking = true;
                 id(wx_big) = "Waking up";
                 id(wx_small) = "Joining the Wi-Fi, the weather follows in a minute";
-                id(wx_foot) = "joining the Wi-Fi";
+                id(wx_foot) = "";   // the two lines above already say it (owner, 1 Dec 2026)
               } else {
                 id(wx_big) = "No Wi-Fi";
                 id(wx_small) = "The weather comes back with the Wi-Fi";
