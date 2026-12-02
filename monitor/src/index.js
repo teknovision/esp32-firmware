@@ -1,6 +1,11 @@
-// Heartbeat monitor for the boards. Three routes, everything else is 404, no CORS headers at all.
-//   POST /hb      a board reports how it is (header X-Board-Key, JSON body, at most 1 KB)
+// Heartbeat monitor for the boards. Four routes, everything else is 404, no CORS headers at all.
+//   POST /hb      a board reports how it is (header X-Board-Key, JSON body, at most 1 KB). Answers 200 {"check":1}
+//                 once when the owner asked that board for a firmware check ("Update now"), else 204 (202 when not
+//                 stored)
 //   GET  /status  HTML table of the boards (HTTP Basic auth, any user name, password STATUS_PASSWORD)
+//   POST /update  the "Update now" button of /status (same-origin only, then the same login): flags one board, whose
+//                 next stored heartbeat then gets "check now" once. It only makes the board look for a signed newer
+//                 release.
 //   GET  /where   a board still on its fallback place asks roughly where it is (header X-Board-Key). Answers the
 //                 town and the rough latitude and longitude Cloudflare derives from the caller IP (request.cf), so the board
 //                 has a first guess for weather and planes. Stores nothing (no KV) and logs nothing about the
@@ -22,6 +27,10 @@ const MAX_IDS = 20;
 const LIST_MAX = 50; // /status shows at most this many rows
 const MIN_GAP_MS = 5 * 60 * 1000;
 const QUIET_MS = 2 * 60 * 60 * 1000;
+const MAX_SLEEP_S = 86400; // a sleep report says at most one day
+const SLEEP_PASS_MS = 60 * 60 * 1000; // a sleep report may pass the 5 min floor once an hour per board
+const UPD_MAX_MS = 6 * 60 * 60 * 1000; // an "Update now" flag is live for 6 hours at most
+const UPD_BODY = 256; // the /update form body is "id=<id>", far below this
 const ID_RE = /^[a-z0-9-]{1,32}$/;
 const FW_RE = /^[0-9A-Za-z.+_-]{1,32}$/;
 const RESET_RE = /^[A-Za-z_]{1,24}$/;
@@ -35,7 +44,7 @@ const NUMS = {
   rssi: [-127, 0],
   heap: [0, 1e8],
 };
-const FIELDS = new Set(["id", "fw", "reset", "ip", ...Object.keys(NUMS)]);
+const FIELDS = new Set(["id", "fw", "reset", "ip", "sleep_s", ...Object.keys(NUMS)]);
 // Strict dotted IPv4: four decimal groups 0 to 255, nothing else (no signs, spaces, hex or IPv6)
 const OCTET = "(25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9]?[0-9])";
 const IPV4_RE = new RegExp(`^${OCTET}\\.${OCTET}\\.${OCTET}\\.${OCTET}$`);
@@ -60,7 +69,9 @@ export default {
             ? "st"
             : url.pathname === "/where" && request.method === "GET"
               ? "wh"
-              : "";
+              : url.pathname === "/update" && request.method === "POST"
+                ? "up"
+                : "";
       if (!route) return text(404, "not found");
       // Per caller IP first, before any secret is compared or KV is touched. The IP is only a counter key here,
       // never stored.
@@ -68,6 +79,7 @@ export default {
       if (!(await allowed(env.IP_LIMIT, route + ":" + ip))) return text(429, "slow down");
       if (route === "hb") return await heartbeat(request, env);
       if (route === "wh") return await where(request, env);
+      if (route === "up") return await updateNow(request, env, url);
       return await status(request, env);
     } catch (err) {
       // Never echo details to the caller; the log keeps them
@@ -121,7 +133,16 @@ async function heartbeat(request, env) {
   const key = "hb:" + hb.id;
   const now = Date.now();
   const last = await env.HB.get(key, "json");
-  if (last && typeof last.received_at === "number" && now - last.received_at < MIN_GAP_MS) return text(202, "ignored");
+  // A sleep report (sleep_s > 0, sent right before a board deep sleeps) may pass the 5 min floor, so the status page
+  // learns of the sleep even when a normal report went out minutes before. At most one pass per board an hour
+  // (sleep_at, carried in the stored record). BOARD_LIMIT above and WRITE_LIMIT below still run before any write, so
+  // the all-boards write cap is unchanged. The pass is only as strict as the KV read: KV may be up to 60 s stale and
+  // BOARD_LIMIT counts per Cloudflare location, so reports sent through several locations within that minute could
+  // each pass once. A real board sends one sleep report per sleep, so this only matters for a leaked key, which
+  // gains a few extra writes per board id, still under WRITE_LIMIT.
+  const lastSleepAt = last && typeof last.sleep_at === "number" ? last.sleep_at : 0;
+  const sleepPass = hb.sleep_s > 0 && now - lastSleepAt >= SLEEP_PASS_MS;
+  if (last && typeof last.received_at === "number" && now - last.received_at < MIN_GAP_MS && !sleepPass) return text(202, "ignored");
   // All writes together, so many fake ids cannot burn the daily KV writes in one go
   if (!(await allowed(env.WRITE_LIMIT, "writes"))) return text(429, "slow down");
   if (!last) {
@@ -132,8 +153,75 @@ async function heartbeat(request, env) {
   // Country only from the request (the caller's public IP address is not stored): enough to notice a board that
   // moved or a key used from elsewhere. The only address kept is the private one from the body (validate()).
   const country = String(request.headers.get("CF-IPCountry") || "").replace(/[^A-Z0-9]/g, "").slice(0, 2);
-  await env.HB.put(key, JSON.stringify({ ...hb, received_at: now, country }));
+  // sleep_until: when the board said it wakes (0 = awake). A normal report clears it.
+  const sleep_until = hb.sleep_s > 0 ? now + hb.sleep_s * 1000 : 0;
+  const sleep_at = hb.sleep_s > 0 ? now : lastSleepAt;
+  await env.HB.put(key, JSON.stringify({ ...hb, received_at: now, country, sleep_until, sleep_at }));
+  // "Update now" (owner, status page): the board is told once, at its next stored report (never on the 202 paths
+  // above). A live flag (the board still runs the firmware it had when the owner pressed the button, set less than
+  // 6 hours ago) is answered with {"check":1} and deleted in the same request. A stale flag (another firmware, so it
+  // updated, or older than 6 hours) is deleted and the answer is 204. A delete is a write: when the write limit
+  // refuses it, the flag stays, so a refused delete can at worst cause one more delivery (or one more try at a stale
+  // one). Older firmware ignores the body. A leaked board key can only clear a flag (by faking a different fw or by
+  // reporting), never set one: setting needs the status password and a same-origin form post (updateNow).
+  const flag = await env.HB.get("upd:" + hb.id, "json");
+  if (flag) {
+    const live = flag.fw === hb.fw && typeof flag.at === "number" && now - flag.at < UPD_MAX_MS;
+    if (await allowed(env.WRITE_LIMIT, "writes")) await env.HB.delete("upd:" + hb.id);
+    if (live) {
+      return new Response(JSON.stringify({ check: 1 }), {
+        status: 200,
+        headers: { ...SAFE_HEADERS, "Content-Type": "application/json" },
+      });
+    }
+  }
   return text(204, "");
+}
+
+// The "Update now" button of /status. Same login as /status. Because a browser sends a saved Basic login along by
+// itself, any web page could otherwise post this form in the owner's name (cross-site request forgery): so the
+// Origin header must be this Worker's own origin, and a missing or other Origin is refused. Browsers send Origin on
+// every POST; /status uses the referrer policy "same-origin" so that its own form gets the real origin, not "null"
+// (fetch.spec.whatwg.org, "append a request Origin header"). The Origin is tested before the login: a cross-site
+// post gets 403 without a login prompt, and this route cannot be used to guess the status password from elsewhere.
+async function updateNow(request, env, url) {
+  if (request.headers.get("Origin") !== url.origin) return text(403, "forbidden");
+  if (!(await statusLogin(request, env))) return loginNeeded();
+  let id = url.searchParams.get("id");
+  if (id === null) {
+    const raw = await readCapped(request, UPD_BODY);
+    if (raw === null) return text(400, "bad request");
+    id = new URLSearchParams(raw).get("id");
+  }
+  if (typeof id !== "string" || !ID_RE.test(id)) return text(400, "bad request");
+  const last = await env.HB.get("hb:" + id, "json");
+  if (!last) return text(404, "not found");
+  if (!(await allowed(env.WRITE_LIMIT, "writes"))) return text(429, "slow down");
+  const fw = typeof last.fw === "string" ? last.fw : "";
+  await env.HB.put("upd:" + id, JSON.stringify({ fw, at: Date.now() }));
+  return new Response(null, { status: 303, headers: { ...SAFE_HEADERS, Location: url.origin + "/status" } });
+}
+
+// HTTP Basic login of /status and /update: any user name, the password STATUS_PASSWORD (constant-time compare)
+async function statusLogin(request, env) {
+  const auth = request.headers.get("Authorization") || "";
+  let pass = "";
+  if (auth.startsWith("Basic ")) {
+    try {
+      const plain = atob(auth.slice(6).trim());
+      pass = plain.slice(plain.indexOf(":") + 1);
+    } catch {
+      pass = "";
+    }
+  }
+  return await sameSecret(pass, env.STATUS_PASSWORD);
+}
+
+function loginNeeded() {
+  return new Response("login needed", {
+    status: 401,
+    headers: { ...SAFE_HEADERS, "Content-Type": "text/plain; charset=utf-8", "WWW-Authenticate": 'Basic realm="boards", charset="UTF-8"' },
+  });
 }
 
 // Rough place of the caller, from what Cloudflare puts in request.cf (city, latitude, longitude, country, each
@@ -219,6 +307,13 @@ function validate(b) {
     if (!m) return null;
     if (isPrivateV4(Number(m[1]), Number(m[2]))) out.ip = b.ip;
   }
+  // Optional (firmware before night sleep does not send it): seconds the board is about to deep sleep. A whole
+  // number 0 to 86400, anything else is a 400 like a bad ip. 0 or missing = a normal report.
+  out.sleep_s = 0;
+  if (b.sleep_s !== undefined) {
+    if (typeof b.sleep_s !== "number" || !Number.isInteger(b.sleep_s) || b.sleep_s < 0 || b.sleep_s > MAX_SLEEP_S) return null;
+    out.sleep_s = b.sleep_s;
+  }
   return out;
 }
 
@@ -228,24 +323,10 @@ function isPrivateV4(a, b) {
 }
 
 async function status(request, env) {
-  const auth = request.headers.get("Authorization") || "";
-  let pass = "";
-  if (auth.startsWith("Basic ")) {
-    try {
-      const plain = atob(auth.slice(6).trim());
-      pass = plain.slice(plain.indexOf(":") + 1);
-    } catch {
-      pass = "";
-    }
-  }
-  if (!(await sameSecret(pass, env.STATUS_PASSWORD))) {
-    return new Response("login needed", {
-      status: 401,
-      headers: { ...SAFE_HEADERS, "Content-Type": "text/plain; charset=utf-8", "WWW-Authenticate": 'Basic realm="boards", charset="UTF-8"' },
-    });
-  }
+  if (!(await statusLogin(request, env))) return loginNeeded();
 
-  // One list per view (free plan: 1,000 list requests a day), then one read per board
+  // One list per view (free plan: 1,000 list requests a day), then two reads per board (its report and its
+  // "Update now" flag)
   const listed = await env.HB.list({ prefix: "hb:", limit: LIST_MAX });
   const now = Date.now();
   const rows = [];
@@ -254,11 +335,23 @@ async function status(request, env) {
     const hb = await env.HB.get(name, "json");
     if (!hb) continue;
     const age = now - hb.received_at;
-    const quiet = age > QUIET_MS;
+    // Asleep: the board said it deep sleeps until sleep_until; it is not "quiet" until 2 h after that time
+    const asleep = typeof hb.sleep_until === "number" && hb.sleep_until > 0 && now < hb.sleep_until + QUIET_MS;
+    const quiet = !asleep && age > QUIET_MS;
+    const until = asleep ? new Date(hb.sleep_until).toISOString().slice(11, 16) : "";
+    const cls = quiet ? ' class="quiet"' : asleep ? ' class="asleep"' : "";
+    const tag = quiet ? " <b>quiet</b>" : asleep ? ` <i>asleep until ${esc(until)} UTC</i>` : "";
+    // "Update now": a button in the Firmware cell (no extra column), or the time it was asked while the flag waits
+    // for the board's next stored report (same live rule as in heartbeat(), which deletes it on delivery)
+    const flag = await env.HB.get("upd:" + id, "json");
+    const live = flag && flag.fw === hb.fw && typeof flag.at === "number" && now - flag.at < UPD_MAX_MS;
+    const upd = live
+      ? ` <i>update requested ${esc(new Date(flag.at).toISOString().slice(11, 16))} UTC</i>`
+      : ` <form method="post" action="/update"><input type="hidden" name="id" value="${esc(id)}"><button>Update now</button></form>`;
     rows.push(
-      `<tr${quiet ? ' class="quiet"' : ""}><td>${esc(id)}${quiet ? " <b>quiet</b>" : ""}</td><td>${hb.ip ? esc(hb.ip) : "-"}</td>` +
+      `<tr${cls}><td>${esc(id)}${tag}</td><td>${hb.ip ? esc(hb.ip) : "-"}</td>` +
         `<td>${esc(new Date(hb.received_at).toISOString().replace("T", " ").slice(0, 16))} UTC</td><td>${esc(ago(age))}</td>` +
-        `<td>${esc(hb.fw)}</td><td>${esc(ago(hb.up_s * 1000))}</td><td>${esc(hb.reset)}</td>` +
+        `<td>${esc(hb.fw)}${upd}</td><td>${esc(ago(hb.up_s * 1000))}</td><td>${esc(hb.reset)}</td>` +
         `<td>${hb.wx_fail}</td><td>${hb.pl_fail}</td><td>${hb.batt < 0 ? "-" : hb.batt + " %"}</td>` +
         `<td>${hb.rssi} dBm</td><td>${Math.round(hb.heap / 1024)} KB</td><td>${esc(hb.country)}</td></tr>`,
     );
@@ -266,17 +359,25 @@ async function status(request, env) {
   const html =
     `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width">` +
     `<title>Boards</title><style>body{font:14px system-ui,sans-serif;margin:1em}table{border-collapse:collapse}` +
-    `td,th{border:1px solid #ccc;padding:4px 8px;text-align:left}tr.quiet td{background:#fdd}tr.quiet b{color:#b00}</style>` +
+    `td,th{border:1px solid #ccc;padding:4px 8px;text-align:left}tr.quiet td{background:#fdd}tr.quiet b{color:#b00}tr.asleep td{background:#eef}form{display:inline;margin-left:6px}</style>` +
     `</head><body><h1>Boards</h1><table><tr><th>Board</th><th>Address</th><th>Last seen</th><th>Age</th><th>Firmware</th><th>Up</th>` +
     `<th>Last reset</th><th>Weather misses</th><th>Plane misses</th><th>Battery</th><th>Wi-Fi</th><th>Free RAM</th>` +
     `<th>Country</th></tr>${rows.join("") || '<tr><td colspan="13">No board has reported yet</td></tr>'}</table>` +
-    `<p>Quiet = no report for more than 2 hours. Boards report every 30 minutes.</p></body></html>`;
+    `<p>Quiet = no report for more than 2 hours. Asleep = the board said it sleeps until that time (UTC); it turns ` +
+    `quiet if it has not reported 2 hours after that time. Boards report every 30 minutes while awake.</p>` +
+    `<p>Update now = the board is told once, at its next stored report (within 30 minutes while awake, after its next ` +
+    `wake when asleep), to check for new firmware. It installs only a signed, newer release, and only with "Auto update" ` +
+    `on.</p></body></html>`;
   return new Response(html, {
     status: 200,
     headers: {
       ...SAFE_HEADERS,
+      // same-origin, not no-referrer: with no-referrer a browser sends "Origin: null" on the form post, which
+      // /update must refuse. same-origin still sends nothing to any other site (the page has no outside links).
+      "Referrer-Policy": "same-origin",
       "Content-Type": "text/html; charset=utf-8",
-      "Content-Security-Policy": "default-src 'none'; style-src 'unsafe-inline'; frame-ancestors 'none'",
+      // The only form posts to this Worker itself; nothing else may load or run
+      "Content-Security-Policy": "default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; frame-ancestors 'none'",
     },
   });
 }
