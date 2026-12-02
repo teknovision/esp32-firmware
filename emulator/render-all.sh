@@ -36,7 +36,13 @@ while IFS='|' read -r name build scn secs pick t0 range what; do
       re:*) b=$(awk -F'\t' -v re="${pick#re:}" '$2 ~ re { print $1; exit }' "$d/frames.txt" 2>/dev/null); f=${b:+$d/${b%.bmp}.png};;
     esac
     if [ -z "$f" ]; then echo "MISSING $name-$o (no frame, see $d/log.txt)"; missing=$((missing + 1)); continue; fi
-    if [ "$o" = portrait ]; then sips -r 270 "$f" --out "out/$name-$o.png" >/dev/null; else cp "$f" "out/$name-$o.png"; fi
+    # Pictures are saved as a person sees the hanging board: portrait frames turned upright, and the upside-down
+    # scenarios (rotation 180 or 270) turned the other way
+    case "$name" in *upside-down*) ud=1;; *) ud=0;; esac
+    if [ "$o" = portrait ]; then
+      if [ $ud = 1 ]; then sips -r 90 "$f" --out "out/$name-$o.png" >/dev/null; else sips -r 270 "$f" --out "out/$name-$o.png" >/dev/null; fi
+    elif [ $ud = 1 ]; then sips -r 180 "$f" --out "out/$name-$o.png" >/dev/null
+    else cp "$f" "out/$name-$o.png"; fi
     echo "out/$name-$o.png  $what"
   done
 done < scenarios.txt

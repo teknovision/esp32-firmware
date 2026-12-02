@@ -26,6 +26,9 @@ substitutions:
   # Redraw on every change so each state gets its own frame (kit: 180 s / 30 s; drawing code is unchanged)
   min_refresh_s: "1"
   fast_refresh_s: "1"
+  # The key positions of the owner's frame, as in devices/plane-board.yaml, so the welcome screen draws its arrows;
+  # the welcome-no-key-positions scenario clears them at run time to show the variant without arrows
+  key_x: "420, 465, 513"
   # Calm "No Wi-Fi" screen (setup state 4) is only reachable with this on (gift-style builds; the kit leaves it off)
   nowifi_screen: "true"
   # No Wi-Fi component on the host: "Wi-Fi up" is a run-time flag set per scenario
@@ -107,7 +110,10 @@ script:
           id(set_plane_every).make_call().set_index(0).perform();
           id(set_auto).turn_off();
           if (sc != "night") id(set_night).turn_off();
-          id(set_orient).make_call().set_option((o && std::string(o) == "portrait") ? "Portrait" : "Landscape").perform();
+          // "-ud" scenarios turn the screen upside down (rotation 180 in landscape, 270 in portrait)
+          const bool ud = sc.size() > 3 && sc.compare(sc.size() - 3, 3, "-ud") == 0;
+          const bool po = o && std::string(o) == "portrait";
+          id(set_orient).make_call().set_option(po ? (ud ? "Portrait (upside down)" : "Portrait") : (ud ? "Landscape (upside down)" : "Landscape")).perform();
           // No Wi-Fi note at boot: tell the firmware the Wi-Fi is down now, before the view and range settings start
           // the first plane check, so "Looking for planes" is drawn once with the note (the 2 s tick comes too late:
           // the demo list is in before it)
@@ -118,7 +124,9 @@ script:
           id(set_view).make_call().set_index(v).perform();
           const char *r = getenv("PB_RANGE");
           if (r) id(set_range).make_call().set_option(std::string(r) + " km").perform();
-          if (sc == "joined") id(wifi_joined_pending) = true;
+          // The welcome screen (setup state 5) in all its variants
+          if (sc.rfind("joined", 0) == 0) id(wifi_joined_pending) = true;
+          if (sc == "joined-nokeys") id(key_px).clear();
           // Five forecast days: the Global source, whose demo answer has a sixth day
           if (sc == "weather-five") id(set_source).make_call().set_option("Global").perform();
           // Empty sky with a "Last one over" set directly and no last plane: the fallback poster with its slot
@@ -223,7 +231,8 @@ interval:
           ssid: "plane-board-setup"
           # The kit's hotspot is open (no password), so the code is a nopass one
           pw: ""
-          ip: "192.168.1.57"
+          # A long address makes a 29 module code (in place of 25) for the welcome-long-address scenario
+          ip: !lambda 'return std::string(id(scn) == "joined-longaddr" ? "plane-board-a1b2c3.local" : "192.168.1.57");'
           # The kit always passes false since the fallback place; only this scenario still draws the place screen
           # The kit always passes false since the fallback place; only the "place" scenario still draws that screen
           no_place: !lambda 'return id(scn) == "place";'

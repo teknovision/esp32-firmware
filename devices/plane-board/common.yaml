@@ -79,6 +79,11 @@ substitutions:
   # more than 2 while there is no weather at all. Shared by fetch_weather_if_due and the "next try" text.
   wx_wait_min: "([]() -> uint32_t { static const uint32_t b[] = {1, 2, 5, 15}; uint32_t w = id(wx_fail) > 0 ? b[std::min(id(wx_fail), 4) - 1] : 15; return id(w_have) ? w : std::min<uint32_t>(w, 2); })()"
   net_up: "(strcmp(\"${demo}\", \"false\") != 0 || wifi::global_wifi_component->is_connected())"
+  # Where the three keys sit, for the arrows of the welcome screen (layout spec section 10): KEY1, KEY2, KEY3 along
+  # the panel's bottom edge at rotation 0, in panel pixels, for example "420, 465, 513". The device file sets it for
+  # its frame. Empty (the default here: the emulator, other builds) = the welcome screen draws no arrows and lists
+  # the keys in their order instead.
+  key_x: ""
   # "Last plane nearby" (layout spec section 9.1): the planes part would otherwise say "No planes nearby" (no
   # featured plane, plane data present, not checking a wider range) and a snapshot of the last featured plane exists
   # that is at most 12 hours old. 12 hours, because below that a bare clock time cannot be read as the wrong day.
@@ -525,6 +530,30 @@ globals:
     type: bool
     restore_value: true
     initial_value: "false"
+  # KEY1..3 positions from key_x, parsed once. Kept only when there are exactly three whole numbers, each 8..791
+  # (an arrowhead is 14 px wide and must stay on the panel) and at least 36 px apart (the portrait labels are one
+  # 28 bold line each). Anything else, a typo included, leaves it empty: the welcome screen then draws no arrows
+  # rather than arrows in the wrong place or off the panel.
+  - id: key_px
+    type: std::vector<int>
+    initial_value: |-
+      []() {
+        std::vector<int> v;
+        const char *s = "${key_x}";
+        while (*s != '\0') {
+          if (*s == ' ' || *s == ',') { s++; continue; }
+          char *e = nullptr;
+          const long n = strtol(s, &e, 10);
+          if (e == s || v.size() >= 3 || n < 8 || n > 791) return std::vector<int>();
+          v.push_back((int) n);
+          s = e;
+        }
+        if (v.size() != 3) return std::vector<int>();
+        std::vector<int> o = v;
+        std::sort(o.begin(), o.end());
+        if (o[1] - o[0] < 36 || o[2] - o[1] < 36) return std::vector<int>();
+        return v;
+      }()
   - id: wifi_joined_ms      # millis() when the "Wi-Fi joined" screen first showed on the Wi-Fi, 0 = not yet
     type: uint32_t
     initial_value: "0"
@@ -1417,38 +1446,172 @@ display:
         return;
       }
       if (id(setup_state) == 5) {
-        // ---- Wi-Fi joined through the setup page: the phone is back on the home Wi-Fi and the setup page is gone,
-        // so a code that opens the board's own settings page, laid out like the place screen ----
+        // ---- Welcome (layout spec section 10): shown when a Wi-Fi was just saved on the setup page, until 5
+        // minutes have passed or any key is pressed, as the "Wi-Fi joined" screen before it. Three blocks: the
+        // welcome line, the buttons (arrows point at them), the settings page (code and address). ----
         std::string addr = id(setup_qr).rfind("http://", 0) == 0 ? id(setup_qr).substr(7) : id(setup_qr);
         if (!addr.empty() && addr.back() == '/') addr.pop_back();
+        static const char *const LAB[3] = {"Zoom in", "Zoom out", "Change the view"};
+        static const char *const SUB[3] = {"Hold 10 s: new Wi-Fi", "", "planes, weather or both"};
+        static const char *const LINE = "The Wi-Fi is joined. Planes and weather start in 5 minutes, or at the press of a button.";
+        // Lines 3 px wide and square corners only: a 3 px diagonal steps in 1 bit, a square corner does not
+        auto vline = [&](int x, int y0, int y1) { it.filled_rectangle(x - 1, std::min(y0, y1), 3, abs(y1 - y0) + 1, ink); };
+        auto hline = [&](int x0, int x1, int y) { it.filled_rectangle(std::min(x0, x1), y - 1, abs(x1 - x0) + 1, 3, ink); };
+        // Arrowhead 14 px across and 12 px long, tip at (x, y); d: 0 down, 1 up, 2 right, 3 left
+        auto head = [&](int x, int y, int d) {
+          if (d == 0) it.filled_triangle(x - 7, y - 12, x + 7, y - 12, x, y, ink);
+          else if (d == 1) it.filled_triangle(x - 7, y + 12, x + 7, y + 12, x, y, ink);
+          else if (d == 2) it.filled_triangle(x - 12, y - 7, x - 12, y + 7, x, y, ink);
+          else it.filled_triangle(x + 12, y - 7, x + 12, y + 7, x, y, ink);
+        };
+        // Settings block, 232 px high from y, text column 200..16+w: a 198 px code box at the left edge (its quiet
+        // margin reaches the picture's edge), the page explained beside it
+        auto settings = [&](int y, int w) {
+          qr_box(0, y, 198);
+          it.print(200, y + 12, id(f_mid), ink, "Settings page");
+          int yy = y + 50;
+          for (auto &l : wrap("Scan the code with a phone on the same Wi-Fi, or type", id(f_small), w - 184)) {
+            it.print(200, yy, id(f_small), ink, l.c_str());
+            yy += 26;
+          }
+          it.print(200, yy + 2, id(f_mid), ink, fit(addr, id(f_mid), w - 184).c_str());
+          yy += 44;
+          for (auto &l : wrap("Your town, a second weather place, the view and the night times.", id(f_small), w - 184)) {
+            it.print(200, yy, id(f_small), ink, l.c_str());
+            yy += 26;
+          }
+        };
+        const auto rot = it.get_rotation();
+        bool arrows = id(key_px).size() == 3;
         if (!portrait) {
-          // Same grid as the Wi-Fi setup screen it follows (code box 380 at x 20, steps at x 420, 360 wide)
-          it.print(30, 20, id(f_big), ink, "Wi-Fi joined");
-          qr_box(20, 80, 380);
-          int y = 90;
-          y = step(420, y, 360, "1", "Scan the code with a phone on the same Wi-Fi, or type this address:");
-          it.print(450, y, id(f_mid), ink, fit(addr, id(f_mid), 330).c_str());
-          y += 50;
-          y = step(420, y, 360, "2", "Change any setting you like.");
-          y = step(420, y, 360, "3", "Planes and weather start by themselves in 5 minutes, or press any button.");
-          // The one calm moment to say what the keys do (nothing on the frame labels them). By function, not by
-          // position: the screen turns four ways and the key order is not checked on every frame.
-          for (auto &l : wrap("The three keys zoom in, zoom out and change the view.", id(f_small), 360)) {
-            it.print(420, y, id(f_small), ink, l.c_str());
-            y += 26;
+          if (arrows) {
+            // The keys sit on the panel's bottom edge (panel y largest). ESPHome turns a drawn pixel into a panel
+            // pixel in DisplayBuffer::draw_pixel_at (display_buffer.cpp, 2026.9.1): 180 degrees gives x = width - x
+            // - 1, y = height - y - 1, so the keys are on the top edge as seen, at x = 799 - k, order mirrored.
+            const bool up = rot == display::DISPLAY_ROTATION_180_DEGREES;
+            int xs[3];
+            for (int i = 0; i < 3; i++) xs[i] = up ? SW - 1 - id(key_px)[i] : id(key_px)[i];
+            int order[3] = {0, 1, 2};
+            std::sort(order, order + 3, [&](int a, int b) { return xs[a] < xs[b]; });
+            // The fan: 28 bold labels need about 620 px, the keys span about 93, so the outer labels stand 205 px
+            // to either side of the middle key and square leaders bring them back to their key. Two square leaders
+            // and one straight drop never cross, whatever the three numbers are.
+            const int mid = xs[order[1]];
+            int centre[3];
+            centre[order[0]] = mid - 205;
+            centre[order[1]] = mid;
+            centre[order[2]] = mid + 205;
+            for (int i = 0; i < 3; i++) {
+              const int half = std::max(text_w(LAB[i], id(f_mid)), text_w(SUB[i], id(f_small))) / 2;
+              centre[i] = std::max(16 + half, std::min(centre[i], SW - 16 - half));
+            }
+            const int cap_y = up ? 150 : 304, lab_y = up ? 82 : 338, sub_y = up ? 116 : 372;
+            const int elbow = up ? 48 : 432, base = up ? 18 : 461, tip = up ? 6 : 473;
+            if (!up) {
+              it.print(16, 14, id(f_big), ink, "Welcome");
+              it.print(16, 62, id(f_small), ink, fit(LINE, id(f_small), SW - 32).c_str());
+              settings(96, SW - 32);
+            } else {
+              // The same three blocks in the opposite order, so the arrows stay at the edge that has the buttons
+              it.print(16, 184, id(f_big), ink, "Welcome");
+              it.print(16, 232, id(f_small), ink, fit(LINE, id(f_small), SW - 32).c_str());
+              settings(266, SW - 32);
+            }
+            static const char *const CAP = "The three buttons are in the frame edge, where the arrows point.";
+            const int cw2 = text_w(CAP, id(f_small)) / 2;
+            it.print(std::max(16 + cw2, std::min(mid, SW - 16 - cw2)), cap_y, id(f_small), ink, TextAlign::TOP_CENTER, CAP);
+            for (int k = 0; k < 3; k++) {
+              const int i = order[k], c = centre[i];
+              it.print(c, lab_y, id(f_mid), ink, TextAlign::TOP_CENTER, LAB[i]);
+              if (SUB[i][0] != '\0') it.print(c, sub_y, id(f_small), ink, TextAlign::TOP_CENTER, SUB[i]);
+              const int from = up ? lab_y - 6 : (SUB[i][0] != '\0' ? sub_y + 30 : lab_y + 36);
+              if (c != xs[i]) {
+                vline(c, from, elbow);
+                hline(c, xs[i], elbow);
+                vline(xs[i], elbow, base);
+              } else {
+                vline(c, from, base);
+              }
+              head(xs[i], tip, up ? 1 : 0);
+            }
+          } else {
+            // No key positions (a board without this frame): no arrows, the keys named in their order on the board
+            it.print(16, 14, id(f_big), ink, "Welcome");
+            it.print(16, 62, id(f_small), ink, fit(LINE, id(f_small), SW - 32).c_str());
+            settings(96, SW - 32);
+            it.print(SW / 2, 304, id(f_small), ink, TextAlign::TOP_CENTER, "The three buttons, in their order on the board:");
+            static const int cx[3] = {150, 400, 650};
+            for (int i = 0; i < 3; i++) {
+              it.print(cx[i], 338, id(f_mid), ink, TextAlign::TOP_CENTER, LAB[i]);
+              if (SUB[i][0] != '\0') it.print(cx[i], 372, id(f_small), ink, TextAlign::TOP_CENTER, SUB[i]);
+            }
           }
         } else {
-          it.print(W / 2, 24, id(f_big), ink, TextAlign::TOP_CENTER, "Wi-Fi joined");
-          qr_box(40, 80, 400);
-          int y = 500;
-          y = step(30, y, 420, "1", "Scan the code with a phone on the same Wi-Fi, or type this address:");
-          it.print(60, y, id(f_mid), ink, fit(addr, id(f_mid), 390).c_str());
-          y += 50;
-          y = step(30, y, 420, "2", "Change any setting you like.");
-          y = step(30, y, 420, "3", "Planes and weather start by themselves in 5 minutes, or press any button.");
-          for (auto &l : wrap("The three keys zoom in, zoom out and change the view.", id(f_small), 420)) {
-            it.print(30, y, id(f_small), ink, l.c_str());
+          it.print(W / 2, 16, id(f_big), ink, TextAlign::TOP_CENTER, "Welcome");
+          int y = 68;
+          for (auto &l : wrap(LINE, id(f_small), W - 32)) {
+            it.print(W / 2, y, id(f_small), ink, TextAlign::TOP_CENTER, l.c_str());
             y += 26;
+          }
+          static const char *const CAP = "The three buttons are in the frame edge, where the arrows point.";
+          if (arrows) {
+            // 90 degrees: draw_pixel_at swaps x and y, then x = width - x - 1, so panel (k, bottom row) is drawn at
+            // x = 479 (right edge), y = 799 - k: the keys are on the right as seen, KEY3 at the top. 270 degrees:
+            // swap, then y = height - y - 1, so the keys are on the left edge at y = k, KEY1 at the top.
+            const bool right = rot == display::DISPLAY_ROTATION_90_DEGREES;
+            int ys[3];
+            for (int i = 0; i < 3; i++) ys[i] = right ? SH - 1 - id(key_px)[i] : id(key_px)[i];
+            const int top = *std::min_element(ys, ys + 3) - 16, bottom = *std::max_element(ys, ys + 3) + 18;
+            // The settings block goes into the larger of the two free bands, centred in it
+            const int above = (top - 64) - (y + 8), below = 770 - (bottom + 10);
+            // A frame whose keys leave no room for the caption or the settings block gets the variant without
+            // arrows, never overlapping text
+            if (above < 0 || std::max(above, below) < 218) arrows = false;
+            if (arrows) {
+              int cy = top - 64;
+              for (auto &l : wrap(CAP, id(f_small), W - 32)) {
+                it.print(right ? W - 16 : 16, cy, id(f_small), ink, right ? TextAlign::TOP_RIGHT : TextAlign::TOP_LEFT, l.c_str());
+                cy += 26;
+              }
+              for (int i = 0; i < 3; i++) {
+                const int yk = ys[i], lw = text_w(LAB[i], id(f_mid));
+                if (right) {
+                  it.print(396, yk - 16, id(f_mid), ink, TextAlign::TOP_RIGHT, LAB[i]);
+                  hline(408, W - 19, yk);
+                  head(W - 7, yk, 2);
+                  if (i == 0) it.print(396 - lw - 14, yk - 10, id(f_small), ink, TextAlign::TOP_RIGHT, SUB[0]);
+                } else {
+                  it.print(84, yk - 16, id(f_mid), ink, LAB[i]);
+                  hline(18, 72, yk);
+                  head(6, yk, 3);
+                  if (i == 0) it.print(84 + lw + 14, yk - 10, id(f_small), ink, SUB[0]);
+                }
+              }
+              const int sy = below >= above ? bottom + 10 + std::max(0, (below - 232) / 2) : y + 8 + std::max(0, (above - 232) / 2);
+              settings(sy, W - 32);
+            }
+          }
+          if (!arrows) {
+            // No key positions: the settings block under the welcome lines, then the keys named in their order,
+            // one per line, KEY1 first with its long-press hint beside it
+            settings(y + 16, W - 32);
+            int cy = y + 16 + 232 + 24;
+            for (auto &l : wrap("The three buttons, in their order on the board:", id(f_small), W - 32)) {
+              it.print(W / 2, cy, id(f_small), ink, TextAlign::TOP_CENTER, l.c_str());
+              cy += 26;
+            }
+            cy += 12;
+            for (int i = 0; i < 3; i++) {
+              if (i == 0) {
+                const int lw = text_w(LAB[0], id(f_mid)), sw = text_w(SUB[0], id(f_small));
+                const int x0 = (W - (lw + 14 + sw)) / 2;
+                it.print(x0, cy, id(f_mid), ink, LAB[0]);
+                it.print(x0 + lw + 14, cy + 6, id(f_small), ink, SUB[0]);
+              } else {
+                it.print(W / 2, cy, id(f_mid), ink, TextAlign::TOP_CENTER, LAB[i]);
+              }
+              cy += 48;
+            }
           }
         }
         return;

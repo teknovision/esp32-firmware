@@ -31,6 +31,13 @@ substitutions:
   # Full e-paper refresh at most every 180 s (Waveshare's advice for this panel), except for a new plane,
   # the OVER banner starting or ending, or a button press.
   min_refresh_s: "180"
+  # Where KEY1, KEY2 and KEY3 sit for the welcome screen's arrows (common.yaml, key_x): their positions along the
+  # panel's bottom edge at rotation 0, in panel pixels, for the owner's printed frame (home-sensors/plane-board-frame,
+  # make_frame.py). The frame hangs with the buttons at the bottom. In the model the key centres are 32.2, 41.4 and
+  # 51.2 mm from the board's USB end; on the hanging frame that puts them 85.7, 94.9 and 104.7 mm from the left edge
+  # of the active area, times 4.9 px per mm (800 px over 163.2 mm) = 420, 465, 513. A different frame only needs
+  # different numbers; empty = no arrows.
+  key_x: "420, 465, 513"
   # landscape or portrait: only the first-boot default of the "Screen orientation" setting on the web page,
   # which turns the screen at run time (also upside down)
   orientation: landscape
