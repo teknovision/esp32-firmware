@@ -108,6 +108,10 @@ script:
           id(set_auto).turn_off();
           if (sc != "night") id(set_night).turn_off();
           id(set_orient).make_call().set_option((o && std::string(o) == "portrait") ? "Portrait" : "Landscape").perform();
+          // No Wi-Fi note at boot: tell the firmware the Wi-Fi is down now, before the view and range settings start
+          // the first plane check, so "Looking for planes" is drawn once with the note (the 2 s tick comes too late:
+          // the demo list is in before it)
+          if (sc == "nowifi-note") id(setup_update).execute(false, false, true, std::string("plane-board-setup"), std::string(""), std::string("192.168.1.57"), false);
           int v = 0;
           if (sc.rfind("weather", 0) == 0 || sc == "waking-weather") v = 1;
           if (sc.rfind("combined", 0) == 0 || sc == "waking-combined" || sc == "updating-firstboot") v = 2;
@@ -115,6 +119,16 @@ script:
           const char *r = getenv("PB_RANGE");
           if (r) id(set_range).make_call().set_option(std::string(r) + " km").perform();
           if (sc == "joined") id(wifi_joined_pending) = true;
+          // Second weather place: written the way "Find second place" writes it (a found name and its point, both
+          // public city centres), then switched on, so the firmware's own place2_changed and fetch path run. The demo
+          // answer is built in (fetch_weather2): Lisbon a clear day, any other name the frost case.
+          if (sc.find("place2") != std::string::npos) {
+            const bool hard = sc.find("hard") != std::string::npos, longn = sc.find("long") != std::string::npos;
+            id(set_lat2).make_call().set_value(hard ? 46.62f : longn ? 47.10f : 38.72f).perform();
+            id(set_lon2).make_call().set_value(hard ? 8.04f : longn ? 6.83f : -9.14f).perform();
+            id(set_place2).make_call().set_value(hard ? "Grindelwald" : longn ? "La Chaux-de-Fonds" : "Lisbon").perform();
+            id(set_place2_on).turn_on();
+          }
           if (sc == "updating-firstboot") id(fw_new) = true;
           if (sc == "night") {
             id(set_night).turn_on();

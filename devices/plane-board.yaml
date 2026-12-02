@@ -578,6 +578,8 @@ script:
   # house's exact point is no longer stored or on the page, "Last one over" cleared, then one setting change, kind 9:
   # the same fresh start as a new home (radar, trails and weather cleared, refetch, redraw), without place_ok true.
   # sync_settings (run by that change) marks the place on the page as the fallback. guess_tries starts again.
+  # The second weather place is forgotten on every new name (the switch off, name and point cleared, its weather
+  # dropped), whether or not a real home place was set.
   # A board already without a real place (place_ok false) holds the fallback or a hand-typed "Home": only guess_tries.
   # Order of the flash writes: the three settings go into the pending preferences at once (template number and text
   # save on each change), place_ok within 1 s (RestoringGlobalsComponent, polling every 1000 ms,
@@ -592,6 +594,17 @@ script:
       - lambda: |-
           // A new Wi-Fi name gives the guess its 3 tries again, also on a board that was on the fallback already
           id(guess_tries) = 0;
+          // The second weather place belongs to the old house too: forgotten on any new Wi-Fi name, also on a board
+          // without a real home place. Name and point are cleared first and the switch goes off after, so
+          // place2_changed (run by the switch, or here when it was off already) finds no place: it drops the old
+          // weather, empties the "Second place" line through sync_settings and redraws if the card was on screen.
+          // These values reach the pending preferences now, so the one sync after the delay below writes them
+          // before the new name digest, like the home place. The home place logic below is unchanged.
+          id(set_place2).make_call().set_value("").perform();
+          id(set_lat2).make_call().set_value(0.0f).perform();
+          id(set_lon2).make_call().set_value(0.0f).perform();
+          if (id(set_place2_on).state) id(set_place2_on).turn_off();
+          else id(place2_changed).execute();
           if (!id(place_ok)) return;
           id(place_ok) = false;
           id(last_overhead) = "";
@@ -896,6 +909,8 @@ web_server:
 text:
   - id: !extend set_find
     web_server: { sorting_group_id: grp_location, sorting_weight: 2 }
+  - id: !extend set_find2
+    web_server: { sorting_group_id: grp_weather, sorting_weight: 3 }
 
 text_sensor:
   - id: !extend place_show
@@ -905,6 +920,8 @@ text_sensor:
     web_server: { sorting_group_id: grp_about, sorting_weight: 1 }
   - id: !extend geo_status
     web_server: { sorting_group_id: grp_location, sorting_weight: 3 }
+  - id: !extend place2_show
+    web_server: { sorting_group_id: grp_weather, sorting_weight: 4 }
 
 number:
   - id: !extend set_lat
@@ -923,6 +940,9 @@ switch:
     web_server: { sorting_group_id: grp_night, sorting_weight: 1 }
   - id: !extend set_auto
     web_server: { sorting_group_id: grp_view, sorting_weight: 2 }
+  # Second weather place (Weather group): the switch, the lookup box and the found name, in that order
+  - id: !extend set_place2_on
+    web_server: { sorting_group_id: grp_weather, sorting_weight: 2 }
   # Night deep sleep on or off (owner decision 2 Dec 2026: on for every board). Off = the night works as before:
   # night screen, chip awake, settings page reachable. Kit file only: the emulator has no deep sleep.
   - platform: template

@@ -4,14 +4,15 @@
 planes-over-the-house|demo|planes|12|last|0|5|Planes view, featured plane with the OVER THE HOUSE banner, second plane on the radar
 planes-featured-two-planes|demo|planes|25|last|1309000|25|Planes view, featured plane not over the house, two planes in the air
 planes-looking-checking-range|demo|planes|25|re:^0.25.chk|1309000|25|Planes view, "Looking for planes, Checking out to 25 km" after a range change
-planes-looking-first-check-nowifi-note|demo|nowifi-note|10|first|0|5|Planes view at boot, "Looking for planes, First check on its way", No Wi-Fi note
+planes-looking-first-check-nowifi-note|demo|nowifi-note|10|re:^0.5...0.0.*nowifi|0|5|Planes view at boot, "Looking for planes, First check on its way", No Wi-Fi note
 planes-over-right-now-nowifi-note|demo|nowifi-note|50|last|0|5|Planes view, OVER THE HOUSE right now, No Wi-Fi note
 planes-no-planes-nearby|demo|planes|12|last|120000|5|Planes view, empty sky, "No planes nearby"
+planes-last-one-over|demo|planes|140|re:^0.5..A333|0|5|Planes view after the demo pass: empty sky with "Last one over" in the bottom slot
 planes-no-logo-airline|nologo|planes|25|last|1309000|25|Planes view, airline without a logo (name as text)
 planes-low-battery-mark|demo|low-battery|12|last|0|5|Planes view with the low battery mark (8 %)
 planes-looking-first-check|nodemo|planes|6|first|0|5|Planes view at boot before any check, no note
-planes-failed-check-note|nodemo|planes|20|last|0|5|Planes view "No plane data" after 1 failed check, note "No Wi-Fi, showing data from before"
-planes-no-plane-data-nowifi|nodemo|planes|75|last|0|5|Planes view "No plane data" after 3 failed checks, note "No Wi-Fi, no plane data"
+planes-failed-check-note|nodemo|planes|20|last|0|5|Planes view "No plane data" after 1 failed check with no earlier list: "The planes come back with the Wi-Fi", no corner note
+planes-no-plane-data-nowifi|nodemo|planes|75|last|0|5|Planes view "No plane data" after 3 failed checks: "The planes come back with the Wi-Fi", no corner note
 weather|demo|weather|12|last|0||Weather view, rain day
 weather-dry-day|dry|weather|12|last|120000||Weather view, dry day
 weather-nowifi-after-10-min|nodemo|weather|8|last|605000||Weather view, "No Wi-Fi" (uptime over 10 min, so not "Waking up")
@@ -23,6 +24,11 @@ combined-dry-no-plane|dry|combined|12|last|120000|5|Planes and weather view, dry
 combined-no-logo-airline|nologo|combined|25|last|1309000|25|Planes and weather view, airline without a logo
 combined-waking-no-plane-data|nodemo|combined|75|last|0|5|Planes and weather view, "Waking up" and "No plane data: No Wi-Fi"
 combined-nowifi-after-10-min|nodemo|combined|8|last|605000|5|Planes and weather view, "No Wi-Fi" weather (uptime over 10 min)
+weather-second-place|demo|weather-place2|12|last|0||Weather view, "Show second place" on: Lisbon in the last day's slot, 3 days
+weather-second-place-frost|demo|weather-place2-hard|12|last|0||Weather view, second place with frost and a longer name (Grindelwald, -12 degrees, snow)
+combined-second-place|demo|combined-place2|25|last|1309000|25|Planes and weather view, second place on (Lisbon), featured plane
+combined-second-place-over-frost|demo|combined-place2-hard|12|last|0|5|Planes and weather view, OVER THE HOUSE, second place with frost (Grindelwald)
+combined-second-place-long-name|demo|combined-place2-long|25|last|1309000|25|Planes and weather view, second place with a long name, cut on its tab (La Chaux-de-Fonds)
 setup-wifi-first|demo|setup-first|10|last|0||Wi-Fi setup screen, first setup wording
 setup-wifi-moved-house|demo|setup-moved|10|last|0||Wi-Fi setup screen, "Moved house or new router?" wording
 setup-choose-place|demo|place|10|last|0||Choose your place screen (no longer chosen by the kit since the fallback place)

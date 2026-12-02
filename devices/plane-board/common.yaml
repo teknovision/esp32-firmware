@@ -12,7 +12,8 @@
 #
 # Settings (kept across reboots, change at once): place name, home latitude and longitude, radar range, over
 # the house distance, screen view, auto view, screen orientation, weather source. "Find place" looks a name up and fills the first three. The kit shows them on its web page; the substitutions below are
-# only the values on first boot.
+# only the values on first boot. "Show second place" with "Find second place" adds a second weather place in the
+# slot of the last forecast day (off by default, layout spec 2 Dec 2026, section 5).
 
 substitutions:
   # The fallback place (owner decision 2 Dec 2026): the village centre of Pfaffhausen as Open-Meteo's geocoder gives
@@ -33,9 +34,10 @@ substitutions:
   fast_refresh_s: "30"
   # Innermost radar ring in km for the current range. One place for the drawing and the fast mode test.
   ring_step_km: "(id(range_km) <= 5 ? 2.5f : id(range_km) <= 15 ? 5.0f : 10.0f)"
-  # Radar radius in pixels, used by the drawing and by the redraw check. Landscape radars sit in a 385 px column,
-  # so 192 is their limit; portrait ones get 204 of the room the footer line left (owner, 1 Dec 2026).
-  radar_px: "(id(eink).get_height() > id(eink).get_width() ? 204 : 192)"
+  # Radar radius in pixels, used by the drawing and by the redraw check. Landscape radars sit in the 396 px column
+  # right of the hairline, so 192 is their limit. Portrait 200 (layout spec 2 Dec 2026): the ring stays clear of the
+  # top margin and the rule, and the combined view keeps room for the airline logo.
+  radar_px: "(id(eink).get_height() > id(eink).get_width() ? 200 : 192)"
   # Host of the main plane service. Only changed to test the fallback (an unknown host fails without asking anyone).
   adsbfi_host: "opendata.adsb.fi"
   reply_max: "49152"    # plane reply buffer in bytes (48 kB): busy hours at 25 km can reach 30 KB
@@ -77,6 +79,15 @@ substitutions:
   # more than 2 while there is no weather at all. Shared by fetch_weather_if_due and the "next try" text.
   wx_wait_min: "([]() -> uint32_t { static const uint32_t b[] = {1, 2, 5, 15}; uint32_t w = id(wx_fail) > 0 ? b[std::min(id(wx_fail), 4) - 1] : 15; return id(w_have) ? w : std::min<uint32_t>(w, 2); })()"
   net_up: "(strcmp(\"${demo}\", \"false\") != 0 || wifi::global_wifi_component->is_connected())"
+  # Second weather place (layout spec 2 Dec 2026, section 5): in use when "Show second place" is on and a place was
+  # found. Its card is drawn only when its weather and the home weather are both there (it lives inside the home
+  # forecast); in every other case the screen is the one-place screen.
+  place2_on: "(id(set_place2_on).state && !id(place2_name_v).empty())"
+  card2: "(${place2_on} && id(w2_have) && id(w_have))"
+  # Minutes between second place tries: 15 after a good answer, 1 and 2 after the first two misses. From the third
+  # miss in a row (the card is hidden then) every 15 minutes, so a place that keeps failing does not cost a request
+  # every 2 minutes all day. A good answer, a new lookup or the switch resets it (place2_changed).
+  wx2_wait_min: "([]() -> uint32_t { return id(wx2_fail) == 1 ? 1 : id(wx2_fail) == 2 ? 2 : 15; })()"
   # "true" = after 10 min without Wi-Fi, show a calm "No Wi-Fi" screen that tells how to start setup again
   # (hold the first button). Only for builds that have that button hold; others keep the small note.
   nowifi_screen: "false"
@@ -374,6 +385,40 @@ globals:
   - id: wx_seen             # millis() when a weather view was last on screen, 0 = never
     type: uint32_t
     initial_value: "0"
+  - id: wx_target           # which place parse_weather fills: 0 home, 1 second place
+    type: int
+    initial_value: "0"
+  # Second weather place (layout spec section 5), filled by sync_settings and parse_weather. Only now and today.
+  - id: place2_name_v       # the found name, folded to plain ASCII like place_name_v
+    type: std::string
+  - id: place2_lat_v
+    type: float
+  - id: place2_lon_v
+    type: float
+  - id: w2_have
+    type: bool
+  - id: w2_now              # temperature, weather code, is_day (NAN = missing)
+    type: std::array<float, 3>
+  - id: w2_day              # today: high, low, weather code, rain chance (-1 = unknown)
+    type: std::array<float, 4>
+  - id: w2_sig              # what the card shows, rounded, for the redraw check
+    type: std::string
+  - id: wx2_ok
+    type: bool
+  - id: wx2_fail            # misses in a row; the card goes after three, like the home weather
+    type: int
+  - id: wx2_last_try        # millis() of the last second place fetch, 0 = never (due at once)
+    type: uint32_t
+    initial_value: "0"
+  - id: wx2_due             # set by fetch_weather_if_due: ask for the second place in this round
+    type: bool
+  - id: wx2_demo_body
+    type: std::string
+  - id: w2_shown            # the last draw had the second place card on screen
+    type: bool
+  - id: geo_target          # which place the running lookup fills: 0 home, 1 second place
+    type: int
+    initial_value: "0"
   # Settings bookkeeping, filled by setting_changed
   - id: planes_dirty
     type: bool
@@ -552,6 +597,30 @@ number:
                 id(set_place).make_call().set_value("Home").perform();
                 id(geo_busy) = false;
             - script.execute: { id: setting_changed, kind: 0 }
+  # Second weather place, found by "Find second place": internal and kept across reboots, like "Place name". No
+  # on_value: geocode writes all three, then runs place2_changed once.
+  - platform: template
+    id: set_lat2
+    name: "Second place latitude"
+    internal: true
+    mode: box
+    min_value: -90
+    max_value: 90
+    step: 0.0001
+    optimistic: true
+    restore_value: true
+    initial_value: 0
+  - platform: template
+    id: set_lon2
+    name: "Second place longitude"
+    internal: true
+    mode: box
+    min_value: -180
+    max_value: 180
+    step: 0.0001
+    optimistic: true
+    restore_value: true
+    initial_value: 0
   - platform: template
     id: set_over
     name: "Over the house distance"
@@ -655,6 +724,28 @@ switch:
             lambda: 'return id(booted);'
           then:
             - script.execute: { id: setting_changed, kind: 6 }
+
+  # Second weather place, off by default (layout spec section 5.4). Switching it on with no place found changes
+  # nothing on screen. Nothing about it touches the home place.
+  - platform: template
+    id: set_place2_on
+    name: "Show second place"
+    icon: mdi:map-marker-plus
+    entity_category: config
+    optimistic: true
+    restore_mode: RESTORE_DEFAULT_OFF
+    on_turn_on:
+      - if:
+          condition:
+            lambda: 'return id(booted);'
+          then:
+            - script.execute: place2_changed
+    on_turn_off:
+      - if:
+          condition:
+            lambda: 'return id(booted);'
+          then:
+            - script.execute: place2_changed
 
 # Sleep and wake times. A time entity gives a real time picker on the settings page.
 # The window may cross midnight (23:00 to 05:00 is the usual case).
@@ -813,7 +904,31 @@ text:
           condition:
             lambda: 'return id(booted);'
           then:
-            - script.execute: { id: geocode, query: !lambda 'return x;' }
+            - script.execute: { id: geocode, query: !lambda 'return x;', target: 0 }
+  # Second weather place: the stored name (internal, kept across reboots, like "Place name") and the lookup box
+  # that fills it, with its latitude and longitude. Not kept across reboots either.
+  - platform: template
+    id: set_place2
+    name: "Second place name"
+    internal: true
+    mode: text
+    max_length: 40
+    optimistic: true
+    restore_value: true
+  - platform: template
+    id: set_find2
+    name: "Find second place (press Enter to search)"
+    icon: mdi:magnify
+    entity_category: config
+    mode: text
+    max_length: 60
+    optimistic: true
+    on_value:
+      - if:
+          condition:
+            lambda: 'return id(booted);'
+          then:
+            - script.execute: { id: geocode, query: !lambda 'return x;', target: 1 }
 
 text_sensor:
   # The current place, read-only on the settings page (set by "Find place").
@@ -821,6 +936,11 @@ text_sensor:
     id: place_show
     name: "Place"
     icon: mdi:home-map-marker
+  # The second weather place, read-only (set by "Find second place"); empty until one is found
+  - platform: template
+    id: place2_show
+    name: "Second place"
+    icon: mdi:map-marker-plus
   # Credits on the settings page. adsb.fi asks to be cited with a link to its home page.
   - platform: template
     id: credits
@@ -845,9 +965,6 @@ font:
   # Only plain ASCII plus the degree sign is drawn: names with accents are folded (Zürich -> Zurich) before they are stored.
   - file: "gfonts://Roboto"
     id: f_tiny
-    size: 16
-  - file: "gfonts://Roboto@700"
-    id: f_tiny_bold
     size: 16
   - file: "gfonts://Roboto"
     id: f_small
@@ -1046,41 +1163,6 @@ display:
         return;
       }
 
-      // Battery empty: one calm message over the whole screen. E-paper keeps its last picture without power,
-      // so old planes or weather must not stay on the wall looking live.
-      // Wi-Fi reset by a long hold of the first button: say so, with what comes next, before the board restarts
-      // into setup. Lines are cut to the panel width (both orientations).
-      if (id(wifi_reset_note)) {
-        int cx = SW / 2, cy = SH / 2;
-        const int mw = SW - 60;
-        it.print(cx, cy - 60, id(f_mid), ink, TextAlign::BOTTOM_CENTER, "Wi-Fi forgotten.");
-        it.print(cx, cy - 44, id(f_small), ink, TextAlign::TOP_CENTER, "Restarting into setup...");
-        const std::string hs = id(setup_ssid).empty() ? std::string("the setup hotspot") : id(setup_ssid);
-        const std::string steps[3] = {"1  Scan the code that appears, or join " + hs + " (no password).",
-                                      "2  Pick the new Wi-Fi and type its password.",
-                                      "3  Wait for the planes to come back."};
-        int y = cy + 4;
-        for (auto st : steps) {
-          // fit() is defined further down; this screen returns before it, so cut here the same way
-          int x1, y1, w, h;
-          it.get_text_bounds(0, 0, st.c_str(), id(f_small), TextAlign::TOP_LEFT, &x1, &y1, &w, &h);
-          while (w > mw && st.size() > 3) {
-            st.resize(st.size() - 3);
-            st += "..";
-            it.get_text_bounds(0, 0, st.c_str(), id(f_small), TextAlign::TOP_LEFT, &x1, &y1, &w, &h);
-          }
-          it.print(cx, y, id(f_small), ink, TextAlign::TOP_CENTER, st.c_str());
-          y += 30;
-        }
-        return;
-      }
-      if (id(batt_state) == 2) {
-        int cx = SW / 2, cy = SH / 2;
-        it.print(cx, cy - 10, id(f_mid), ink, TextAlign::BOTTOM_CENTER, "Battery empty.");
-        it.print(cx, cy + 6, id(f_small), ink, TextAlign::TOP_CENTER, "Please plug in the USB cable.");
-        return;
-      }
-
       // ---------- text helpers ----------
       // Cut text with ".." until it fits, so long names never run into the next block
       auto fit = [&](std::string s, font::Font *f, int maxw) -> std::string {
@@ -1122,24 +1204,33 @@ display:
         return tw + 42;
       };
       // No footer line any more (owner, 1 Dec 2026): when all is well the bottom shows nothing. Only trouble gets a
-      // small note in the bottom right corner: Wi-Fi lost on a set up board, a failed plane check on pages with
-      // planes, low battery (battery_mark, unchanged). Every view keeps the bottom strip free for it (landscape
-      // y 448 to 478, portrait y 774 to 798, full width), so the note can be as long as the footer text was;
-      // the paper patch is only a guard.
-      auto trouble_note = [&](bool planes) {
+      // small note in the bottom right corner: Wi-Fi lost on a set up board, a failed plane check while planes from
+      // an earlier list are still shown, low battery (battery_mark). Layout spec 2 Dec 2026 (section 1.3): in
+      // landscape its reach is the right column only (radar column 384 px, weather right column 464 px), so the
+      // left column of the planes and combined views is free down to y 464; portrait keeps the bottom strip
+      // (y 774, 448 px). The paper patch is only a guard. wifi_headline: "No Wi-Fi" already stands as a headline on
+      // this screen ("No Wi-Fi" weather, "No plane data" for lack of Wi-Fi), so the note does not say it again.
+      auto trouble_note = [&](bool planes, bool wifi_headline) {
         // Not on "Waking up": that screen already says it is joining the Wi-Fi
-        std::string t = (id(setup_state) == 1 && !id(wake_shown)) ? "No Wi-Fi" : "";
-        if (planes && id(fail_count) > 0 && !id(status_text).empty()) {
-          // A check that failed for lack of Wi-Fi already says so: one note, not "No Wi-Fi, No Wi-Fi, ..."
-          t = (t.empty() || id(status_text).rfind("No Wi-Fi", 0) == 0) ? id(status_text) : t + ", " + id(status_text);
+        bool wifi = id(setup_state) == 1 && !id(wake_shown);
+        std::string t;
+        // A plane part only while planes from an earlier list are on screen (1 or 2 misses) and their time is known:
+        // with no list, or no time, the pane itself says what is wrong, so the corner never claims "data from before"
+        if (planes && id(fail_count) > 0 && id(fail_count) < 3 && id(plane_ok_once) && !id(last_good).empty()) {
+          if (id(fail_why).rfind("No Wi-Fi", 0) == 0) wifi = true;
+          t = "planes as of " + id(last_good);
         }
+        if (wifi_headline) wifi = false;
+        if (wifi) t = t.empty() ? std::string("No Wi-Fi") : "No Wi-Fi, " + t;
+        else if (!t.empty()) t[0] = 'P';
         if (t.empty() && (id(batt_state) != 1 || std::isnan(id(batt_pct)))) return;
-        if (portrait) it.filled_rectangle(12, 774, 457, 25, paper);
-        else it.filled_rectangle(12, 448, 777, 31, paper);
-        font::Font *f = portrait ? id(f_tiny) : id(f_small);
-        const int xr = portrait ? 464 : 784, y = portrait ? 778 : 452;
-        const int bw = battery_mark(xr, portrait ? y + 1 : y + 3);
-        if (!t.empty()) it.print(xr - bw, y, f, ink, TextAlign::TOP_RIGHT, fit(t, f, (portrait ? 448 : 768) - bw).c_str());
+        const bool wide = vw == 1 && !portrait;   // weather view, landscape: the whole right column
+        if (portrait) it.filled_rectangle(12, 773, 456, 25, paper);
+        else it.filled_rectangle(wide ? 316 : 396, 446, wide ? 472 : 392, 32, paper);
+        const int xr = portrait ? 464 : 784, y = portrait ? 774 : 452;
+        const int bw = battery_mark(xr, y + 3);
+        const int reach = portrait ? 448 : wide ? 464 : 384;
+        if (!t.empty()) it.print(xr - bw, y, id(f_small), ink, TextAlign::TOP_RIGHT, fit(t, id(f_small), reach - bw).c_str());
       };
 
       // ---------- setup and night screens (shown instead of the views) ----------
@@ -1189,6 +1280,32 @@ display:
           y += 26;
         }
       };
+      // Wi-Fi reset by a long hold of the first button: say so, with what comes next, before the board restarts
+      // into setup. The three steps form one left-aligned block (numbers in one column), centred as a block and
+      // wrapped, never cut (layout spec 6). Drawn here, after wrap and step, but before every other screen below.
+      if (id(wifi_reset_note)) {
+        const int cx = SW / 2, cy = SH / 2;
+        const int mw = std::min(SW - 80, 520), x = (SW - mw) / 2;
+        it.print(cx, cy - 120, id(f_big), ink, TextAlign::TOP_CENTER, "Wi-Fi forgotten");
+        it.print(cx, cy - 64, id(f_small), ink, TextAlign::TOP_CENTER, "Restarting into setup");
+        const std::string hs = id(setup_ssid).empty() ? std::string("the setup hotspot") : id(setup_ssid);
+        int y = step(x, cy - 14, mw, "1", "Scan the code that appears, or join " + hs + " (no password).");
+        y = step(x, y, mw, "2", "Pick the new Wi-Fi and type its password.");
+        step(x, y, mw, "3", "Wait for the planes to come back.");
+        return;
+      }
+      // Battery empty: one calm message over the whole screen. E-paper keeps its last picture without power,
+      // so old planes or weather must not stay on the wall looking live. Same anatomy as the night screen: a
+      // picture (an empty battery outline, drawn) above a 40 bold line, so it reads from across the room.
+      if (id(batt_state) == 2) {
+        const int cx = SW / 2, cy = SH / 2, bx = cx - 60, by = cy - 118;
+        for (int k = 0; k < 4; k++) it.rectangle(bx + k, by + k, 112 - 2 * k, 60 - 2 * k, ink);   // 4 px wall
+        it.filled_rectangle(bx + 112, by + 18, 8, 24, ink);   // nub
+        it.filled_rectangle(bx + 9, by + 9, 8, 42, ink);      // the last sliver of charge
+        it.print(cx, cy - 10, id(f_big), ink, TextAlign::TOP_CENTER, "Battery empty");
+        it.print(cx, cy + 46, id(f_small), ink, TextAlign::TOP_CENTER, "Please plug in the USB cable");
+        return;
+      }
       if (id(setup_state) == 2) {
         // ---- Wi-Fi setup: a code that joins the phone to the setup hotspot, the name as text, three steps ----
         // With a Wi-Fi already saved the hotspot opened because that Wi-Fi was gone for wifi_ap_timeout (or the
@@ -1204,7 +1321,15 @@ display:
           y = step(420, y, 360, "2", pick_text);
           y = step(420, y, 360, "3", "Wait for this screen to change.");
           it.line(420, y + 4, 780, y + 4, ink);
-          it.print(420, y + 16, id(f_small), ink, fit(join_text, id(f_small), 360).c_str());
+          // Never cut (the cut word was "Wi-Fi", the thing to join): the moved-house wording on two fixed lines, so
+          // "Wi-Fi:" is not left alone on a line. Later lines move down by the extra line.
+          if (id(setup_saved)) {
+            it.print(420, y + 16, id(f_small), ink, "Moved house or new router?");
+            y += 26;
+            it.print(420, y + 16, id(f_small), ink, "Join this Wi-Fi:");
+          } else {
+            it.print(420, y + 16, id(f_small), ink, fit(join_text, id(f_small), 360).c_str());
+          }
           it.print(420, y + 42, id(f_mid), ink, fit(id(setup_ssid), id(f_mid), 360).c_str());
           open_hint(420, y + 90, 360);
         } else {
@@ -1215,7 +1340,8 @@ display:
           y = step(30, y, 420, "2", pick_text);
           y = step(30, y, 420, "3", "Wait for this screen to change.");
           it.line(30, y + 4, 450, y + 4, ink);
-          it.print(30, y + 16, id(f_small), ink, fit(join_text, id(f_small), 420).c_str());
+          for (auto &l : wrap(join_text, id(f_small), 420)) { it.print(30, y + 16, id(f_small), ink, l.c_str()); y += 26; }
+          y -= 26;
           it.print(30, y + 42, id(f_mid), ink, fit(id(setup_ssid), id(f_mid), 420).c_str());
           open_hint(30, y + 90, 420);
         }
@@ -1257,14 +1383,12 @@ display:
           y += 28;
         }
         y += 22;
-        for (auto &l : wrap("New router? Hold the first button for 10 seconds.", id(f_small_bold), W - 80)) {
-          it.print(W / 2, y, id(f_small_bold), ink, TextAlign::TOP_CENTER, l.c_str());
-          y += 28;
-        }
-        for (auto &l : wrap("Then scan the code that appears.", id(f_small), W - 80)) {
-          it.print(W / 2, y, id(f_small), ink, TextAlign::TOP_CENTER, l.c_str());
-          y += 28;
-        }
+        // Fixed lines, so no word is left alone on a line. The key is named by what it does, not where it sits:
+        // nobody has checked its place on every frame, and the screen turns four ways (owner's lead, 2 Dec 2026).
+        it.print(W / 2, y, id(f_small_bold), ink, TextAlign::TOP_CENTER, "New router?");
+        it.print(W / 2, y + 28, id(f_small_bold), ink, TextAlign::TOP_CENTER, "Hold the zoom-in key for 10 seconds.");
+        it.print(W / 2, y + 56, id(f_small), ink, TextAlign::TOP_CENTER, "No change? Try the next key.");
+        it.print(W / 2, y + 84, id(f_small), ink, TextAlign::TOP_CENTER, "Then scan the code that appears.");
         return;
       }
       if (id(setup_state) == 5) {
@@ -1273,23 +1397,34 @@ display:
         std::string addr = id(setup_qr).rfind("http://", 0) == 0 ? id(setup_qr).substr(7) : id(setup_qr);
         if (!addr.empty() && addr.back() == '/') addr.pop_back();
         if (!portrait) {
+          // Same grid as the Wi-Fi setup screen it follows (code box 380 at x 20, steps at x 420, 360 wide)
           it.print(30, 20, id(f_big), ink, "Wi-Fi joined");
-          qr_box(20, 80, 340);
-          int y = 100;
-          y = step(390, y, 390, "1", "Scan the code with a phone on the same Wi-Fi, or type this address:");
-          it.print(420, y, id(f_mid), ink, fit(addr, id(f_mid), 360).c_str());
+          qr_box(20, 80, 380);
+          int y = 90;
+          y = step(420, y, 360, "1", "Scan the code with a phone on the same Wi-Fi, or type this address:");
+          it.print(450, y, id(f_mid), ink, fit(addr, id(f_mid), 330).c_str());
           y += 50;
-          y = step(390, y, 390, "2", "Change any setting you like.");
-          step(390, y, 390, "3", "Planes and weather start by themselves in 5 minutes, or press any button.");
+          y = step(420, y, 360, "2", "Change any setting you like.");
+          y = step(420, y, 360, "3", "Planes and weather start by themselves in 5 minutes, or press any button.");
+          // The one calm moment to say what the keys do (nothing on the frame labels them). By function, not by
+          // position: the screen turns four ways and the key order is not checked on every frame.
+          for (auto &l : wrap("The three keys zoom in, zoom out and change the view.", id(f_small), 360)) {
+            it.print(420, y, id(f_small), ink, l.c_str());
+            y += 26;
+          }
         } else {
           it.print(W / 2, 24, id(f_big), ink, TextAlign::TOP_CENTER, "Wi-Fi joined");
-          qr_box(60, 80, 360);
-          int y = 470;
+          qr_box(40, 80, 400);
+          int y = 500;
           y = step(30, y, 420, "1", "Scan the code with a phone on the same Wi-Fi, or type this address:");
           it.print(60, y, id(f_mid), ink, fit(addr, id(f_mid), 390).c_str());
           y += 50;
           y = step(30, y, 420, "2", "Change any setting you like.");
-          step(30, y, 420, "3", "Planes and weather start by themselves in 5 minutes, or press any button.");
+          y = step(30, y, 420, "3", "Planes and weather start by themselves in 5 minutes, or press any button.");
+          for (auto &l : wrap("The three keys zoom in, zoom out and change the view.", id(f_small), 420)) {
+            it.print(30, y, id(f_small), ink, l.c_str());
+            y += 26;
+          }
         }
         return;
       }
@@ -1395,18 +1530,21 @@ display:
       // Big featured block: airline (logo or name), flight and type, route, silhouette and numbers (planes view)
       auto plane_head = [&](int y0) {
         image::Image *logo = logo_for(id(feat_callsign));
-        int ry = y0 + (portrait ? 76 : 84);
+        int ry = y0 + (portrait ? 72 : 84);
         if (logo != nullptr) {
           // Logo in a box up to 200 x 56 at (16, y0), left aligned and centred in the box height; flight and type
-          // beside it at x 226, the destination code column, so they line up with the route below
-          int by = portrait ? y0 + 4 : y0;
-          it.image(16, by + (56 - (int) logo->get_height()) / 2, logo, ink, paper);
-          it.print(226, by - 2, id(f_mid), ink, fit(id(feat_flight), id(f_mid), portrait ? 238 : 158).c_str());
-          it.print(226, by + 30, id(f_mid), ink, fit(id(feat_type), id(f_mid), portrait ? 238 : 158).c_str());
+          // beside it at x 226, the destination code column, so they line up with the route below. Cut at the
+          // column's right edge (x 380 landscape, 464 portrait).
+          it.image(16, y0 + (56 - (int) logo->get_height()) / 2, logo, ink, paper);
+          it.print(226, y0 - 2, id(f_mid), ink, fit(id(feat_flight), id(f_mid), portrait ? 238 : 154).c_str());
+          it.print(226, y0 + 30, id(f_mid), ink, fit(id(feat_type), id(f_mid), portrait ? 238 : 154).c_str());
         } else {
+          // The airline in the largest size that holds it whole: 40 bold, 28 bold, then 20 bold, and only then cut
+          // (layout spec 1.5.1: "Scandinavian Airlines System" is 371 px in 28 bold, 263 px in 20 bold)
           std::string airline = route_known && !part[0].empty() ? part[0] : id(feat_flight);
-          font::Font *af = text_w(airline, id(f_big)) <= (portrait ? 448 : 364) ? id(f_big) : id(f_mid);
-          it.print(16, af == id(f_big) ? y0 - 8 : y0, af, ink, fit(airline, af, portrait ? 448 : 364).c_str());
+          const int aw = portrait ? 448 : 364;
+          font::Font *af = text_w(airline, id(f_big)) <= aw ? id(f_big) : text_w(airline, id(f_mid)) <= aw ? id(f_mid) : id(f_small_bold);
+          it.print(16, af == id(f_big) ? y0 - 8 : af == id(f_mid) ? y0 : y0 + 4, af, ink, fit(airline, af, aw).c_str());
           std::string line2 = airline == id(feat_flight) ? id(feat_type) : id(feat_flight) + "   " + id(feat_type);
           it.print(16, y0 + (portrait ? 36 : 42), id(f_mid), ink, fit(line2, id(f_mid), portrait ? 448 : 364).c_str());
         }
@@ -1489,7 +1627,8 @@ display:
           int x0 = std::min(a[0], b[0]);
           keep_out.push_back({x0, a[1], xr - x0, b[1] + b[3] - a[1]});
         }
-        // Ring labels on the lower right diagonal, on a paper patch so the ring line does not cut them
+        // Ring labels on the lower right diagonal, on a paper patch so the ring line does not cut them. Their boxes
+        // join keep_out, so the plane label's own paper patch can no longer wipe half a ring number.
         for (float r : rings) {
           char lab[12];
           snprintf(lab, sizeof(lab), fabsf(r - roundf(r)) < 0.05f ? "%.0f" : "%.1f", r);
@@ -1498,6 +1637,7 @@ display:
           int w = text_w(lab, id(f_tiny));
           it.filled_rectangle(lx - 1, ly - 1, w + 3, 18, paper);
           it.print(lx, ly, id(f_tiny), ink, lab);
+          keep_out.push_back({lx - 1, ly - 1, w + 3, 18});
         }
         // The house: a small roof and box
         it.filled_triangle(cx - 8, cy - 1, cx + 8, cy - 1, cx, cy - 9, ink);
@@ -1538,8 +1678,9 @@ display:
             float nx = -uy * s * 0.65f, ny = ux * s * 0.65f;
             if (feat) {
               it.filled_triangle(tx, ty, bx + nx, by + ny, bx - nx, by - ny, ink);
-              // Label beside the arrow, square to its track, so it covers neither the trail nor the line ahead
-              int w = text_w(id(feat_flight), id(f_small));
+              // Label beside the arrow, square to its track, so it covers neither the trail nor the line ahead.
+              // Bold: the flight is primary information and 1 dot strokes thin out across the ring lines.
+              int w = text_w(id(feat_flight), id(f_small_bold));
               float qx = -uy, qy = ux;
               bool left = qx < 0;
               int lx = (int) (px + qx * 20) + (left ? -2 : 2);
@@ -1574,7 +1715,7 @@ display:
               }
               int rx = left ? lx - w - 4 : lx - 4;
               it.filled_rectangle(rx, ly, w + 8, 22, paper);
-              it.print(lx, ly, id(f_small), ink, left ? TextAlign::TOP_RIGHT : TextAlign::TOP_LEFT, id(feat_flight).c_str());
+              it.print(lx, ly, id(f_small_bold), ink, left ? TextAlign::TOP_RIGHT : TextAlign::TOP_LEFT, id(feat_flight).c_str());
             } else {
               it.line(tx, ty, bx + nx, by + ny, ink);
               it.line(bx + nx, by + ny, bx - nx, by - ny, ink);
@@ -1713,13 +1854,14 @@ display:
           if (max_p >= 5 && h[3] >= 5) {
             int bh = std::max(2, (int) lroundf(bar_max * h[3] / 100.0f));
             hatch(cx - 10, base - bh, 20, base);
-            it.printf(cx, base - bh - 19, id(f_tiny), ink, TextAlign::TOP_CENTER, "%d", (int) lroundf(h[3]));
+            it.printf(cx, base - bh - 23, id(f_small), ink, TextAlign::TOP_CENTER, "%d", (int) lroundf(h[3]));
           }
         }
         if (max_p >= 5) {
-          // Key: a small hatched swatch and what the bars mean
-          hatch(x0 + width - 116, yTitle + 6, 12, yTitle + 18);
-          it.print(x0 + width, yTitle + 3, id(f_tiny), ink, TextAlign::TOP_RIGHT, "rain chance %");
+          // Key: a small hatched swatch and what the bars mean, in 20 px like the bar numbers (16 px is not a
+          // reading size on this panel, layout spec 1.2)
+          hatch(x0 + width - text_w("rain chance %", id(f_small)) - 18, yTitle + 6, 12, yTitle + 18);
+          it.print(x0 + width, yTitle, id(f_small), ink, TextAlign::TOP_RIGHT, "rain chance %");
           it.line(x0, base, x0 + width, base, ink);
         } else if (n > 0) {
           it.print(x0 + width / 2, dry_y, id(f_small), ink, TextAlign::TOP_CENTER,
@@ -1731,6 +1873,12 @@ display:
         if (p < 0) return "";
         if (p < 0.5f) return "dry";
         return std::string(kind_of(code, true) == 4 ? "snow " : "rain ") + to_string((int) lroundf(p)) + "%";
+      };
+      // The same chance without the word ("40%" or "dry"), for cells too narrow for "snow 60%"
+      auto rain_bare = [&](float p) -> std::string {
+        if (p < 0) return "";
+        if (p < 0.5f) return "dry";
+        return to_string((int) lroundf(p)) + "%";
       };
       auto days_title = [&](size_t n) -> std::string {
         return n == 1 ? "Next day" : "Next " + to_string(n) + " days";
@@ -1746,19 +1894,46 @@ display:
       // smaller bold font when it does not fit the column, both lines are cut with ".." as a last resort.
       // The icon (one of the weather icons already in the build, at size px) sits centred above the two lines,
       // and the whole block is centred between top and bottom.
-      auto no_weather = [&](int cx, int top, int bottom, int size) {
-        const int mw = 2 * std::min(cx, SW - cx) - 16;
-        const int y0 = top + std::max(0, (bottom - top - (size + 8 + 40 + 26)) / 2);
+      // The text keeps the 16 px margin on both sides of cx (layout spec 1.1). The small line wraps to two lines
+      // (sentences wrap, spec 1.5.2); only a third line would be cut. wake_size: the box of the "Waking up" picture,
+      // which may be larger than the icon (112 in the combined landscape view).
+      // title: drawn centred 52 px above the picture (the place name in the portrait weather view), empty = none.
+      auto no_weather = [&](int cx, int top, int bottom, int size, int wake_size, const std::string &title) {
+        const int mw = 2 * (std::min(cx, SW - cx) - 16);
+        const int sz = id(wake_shown) ? wake_size : size;
+        // A sentence too long for one line breaks at its comma first ("Joining the Wi-Fi, / the weather follows in a
+        // minute"), so no short end of it is left alone on the second line
+        std::vector<std::string> sub;
+        const std::string &ws = id(wx_small);
+        const size_t comma = ws.find(", ");
+        if (text_w(ws, id(f_small)) > mw && comma != std::string::npos) {
+          for (auto &l : wrap(ws.substr(0, comma + 1), id(f_small), mw)) sub.push_back(l);
+          for (auto &l : wrap(ws.substr(comma + 2), id(f_small), mw)) sub.push_back(l);
+        } else {
+          sub = wrap(ws, id(f_small), mw);
+        }
+        if (sub.size() > 2) {
+          for (size_t i = 2; i < sub.size(); i++) sub[1] += " " + sub[i];
+          sub.resize(2);
+        }
+        const int y0 = top + std::max(0, (bottom - top - (sz + 8 + 40 + 26 * (int) sub.size())) / 2);
+        if (!title.empty()) it.print(cx, y0 - 52, id(f_mid), ink, TextAlign::TOP_CENTER, fit(title, id(f_mid), mw).c_str());
         // "Waking up" gets the plane circling the sun (moved on by the 2 s animation interval) in the icon's place
-        if (id(wake_shown)) sun_plane(cx, y0 + size / 2, size, id(wake_pos));
-        else icon(id(wx_icon), size, cx - size / 2, y0);
+        if (id(wake_shown)) sun_plane(cx, y0 + sz / 2, sz, id(wake_pos));
+        else icon(id(wx_icon), sz, cx - sz / 2, y0);
         font::Font *bf = text_w(id(wx_big), id(f_mid)) <= mw ? id(f_mid) : id(f_small_bold);
-        it.print(cx, y0 + size + 8, bf, ink, TextAlign::TOP_CENTER, fit(id(wx_big), bf, mw).c_str());
-        it.print(cx, y0 + size + 48, id(f_small), ink, TextAlign::TOP_CENTER, fit(id(wx_small), id(f_small), mw).c_str());
+        it.print(cx, y0 + sz + 8, bf, ink, TextAlign::TOP_CENTER, fit(id(wx_big), bf, mw).c_str());
+        for (size_t i = 0; i < sub.size(); i++)
+          it.print(cx, y0 + sz + 48 + 26 * i, id(f_small), ink, TextAlign::TOP_CENTER, fit(sub[i], id(f_small), mw).c_str());
       };
+      // "No Wi-Fi" already stands as a headline: the planes pane says "No plane data" for lack of Wi-Fi, or the
+      // weather part says "No Wi-Fi". The trouble note then leaves those words out (layout spec 1.3).
+      const bool wifi_hl_planes = id(feat_flight).empty() && no_plane_data && id(fail_count) > 0 && id(fail_why).rfind("No Wi-Fi", 0) == 0;
+      const bool wifi_hl_weather = !id(w_have) && id(wx_big) == "No Wi-Fi";
       const std::string np_big = checking ? std::string("Looking for planes") : !no_plane_data ? std::string("No planes nearby") : id(fail_count) == 0 ? std::string("Looking for planes") : std::string("No plane data");
       const std::string np_small = checking ? (id(fail_count) > 0 ? id(fail_why) : "Checking out to " + to_string(range) + " km") : !no_plane_data ? "Nothing in the air within " + to_string(range) + " km"
-                                 : id(fail_count) == 0 ? std::string("First check on its way") : id(fail_why);
+                                 : id(fail_count) == 0 ? std::string("First check on its way")
+                                 : id(fail_why).rfind("No Wi-Fi", 0) == 0 ? std::string("The planes come back with the Wi-Fi") : id(fail_why);
       // Full planes view without a featured plane: airliner silhouette (130 px, the only size) above the two lines
       auto no_planes = [&](int cx, int y0, int w) {
         it.image(cx - 65, y0, id(sil_airliner), ink, paper);
@@ -1766,129 +1941,250 @@ display:
         it.print(cx, y0 + 140, bf, ink, TextAlign::TOP_CENTER, fit(np_big, bf, w).c_str());
         it.print(cx, y0 + 195, id(f_small), ink, TextAlign::TOP_CENTER, fit(np_small, id(f_small), w).c_str());
       };
-      // Short featured-plane block for the combined views: two lines, inverted when it is about to pass over
-      auto plane_lines = [&](int x, int y, int w) {
+      // Route in the combined views: code, a drawn arrow (the one of the planes view, shorter), code. 28 bold when
+      // the three fit, else 20 bold (layout spec 4.1).
+      auto route_small = [&](int x, int y, const std::string &a, const std::string &b, int maxw) {
+        font::Font *f = text_w(a, id(f_mid)) + 44 + text_w(b, id(f_mid)) <= maxw ? id(f_mid) : id(f_small_bold);
+        const int wa = text_w(a, f);
+        it.print(x, y, f, ink, a.c_str());
+        const int ay = y + (f == id(f_mid) ? 16 : 12);
+        it.filled_rectangle(x + wa + 8, ay, 28, 2, ink);
+        for (int k = 0; k < 2; k++) {
+          it.line(x + wa + 29 - k, ay - 6, x + wa + 36 - k, ay + 1, ink);
+          it.line(x + wa + 36 - k, ay + 1, x + wa + 29 - k, ay + 8, ink);
+        }
+        it.print(x + wa + 44, y, f, ink, b.c_str());
+      };
+      // Featured plane in the combined views (layout spec 4.1): the logo here too, with flight and route beside it,
+      // then one line of facts. About to pass over: the facts line gives way to an inverted bar. x1 = right edge.
+      auto plane_block = [&](int y, int x1) {
+        const int w = x1 - 16;
         if (id(feat_flight).empty()) {
           // Too little room for a 130 px silhouette here: text only, but it says when there is no plane data
-          const std::string l1 = checking && id(fail_count) == 0 ? "Looking for planes out to " + to_string(range) + " km" : !no_plane_data ? "No planes within " + to_string(range) + " km" : np_big + ": " + np_small;
-          it.print(x, y, id(f_small_bold), ink, fit(l1, id(f_small_bold), w).c_str());
-          if (!id(last_overhead).empty()) it.print(x, y + 28, id(f_small), ink, fit("Last one over: " + id(last_overhead), id(f_small), w).c_str());
+          std::string l1, l2;
+          if (checking && id(fail_count) == 0) l1 = "Looking for planes out to " + to_string(range) + " km";
+          else if (!no_plane_data) l1 = "No planes within " + to_string(range) + " km";
+          else { l1 = np_big; l2 = np_small; }
+          if (l2.empty() && !id(last_overhead).empty()) l2 = "Last one over: " + id(last_overhead);
+          font::Font *f = text_w(l1, id(f_mid)) <= w ? id(f_mid) : id(f_small_bold);
+          // A single line sits lower in the block (y 384 landscape, 286 portrait) rather than hanging at its top;
+          // the 20 bold fallback 4 px lower again, so both share a centre
+          const int y1 = l2.empty() ? y + (portrait ? 28 : 32) + (f == id(f_mid) ? 0 : 4) : y + 14;
+          it.print(16, y1, f, ink, fit(l1, f, w).c_str());
+          if (!l2.empty()) it.print(16, y + 54, id(f_small), ink, fit(l2, id(f_small), w).c_str());
           return;
         }
-        std::string fl = id(feat_flight) + "  " + id(feat_type);
-        std::string rt = route_known ? part[1] + " > " + part[3] : "";
-        if (id(feat_over)) {
-          it.filled_rectangle(x - 6, y - 4, w + 12, 60, ink);
-          std::string at = id(feat_over_at).empty() ? "" : "at " + id(feat_over_at);
-          int aw = text_w(at, id(f_tiny));
-          it.print(x, y, id(f_small_bold), paper, fit("OVER THE HOUSE " + when_text(false), id(f_small_bold), w - aw - 8).c_str());
-          it.print(x + w, y + 3, id(f_tiny), paper, TextAlign::TOP_RIGHT, at.c_str());
-          it.print(x, y + 28, id(f_small), paper, fit(fl + (rt.empty() ? "" : "  " + rt) + ", " + alt_s, id(f_small), w).c_str());
+        // No route known: the type stands where the route would
+        auto route_or_type = [&](int x, int yy, int maxw) {
+          if (route_known) route_small(x, yy, part[1], part[3], maxw);
+          else it.print(x, yy, id(f_mid), ink, fit(id(feat_type), id(f_mid), maxw).c_str());
+        };
+        image::Image *logo = logo_for(id(feat_callsign));
+        if (logo != nullptr) {
+          it.image(16, y + (56 - (int) logo->get_height()) / 2, logo, ink, paper);
+          it.print(226, y - 2, id(f_mid), ink, fit(id(feat_flight), id(f_mid), x1 - 226).c_str());
+          route_or_type(226, y + 30, x1 - 226);
         } else {
-          std::string l1 = fl + (rt.empty() ? "" : "  " + rt);
-          int lw = text_w(l1, id(f_small_bold));
-          it.print(x, y, id(f_small_bold), ink, fit(l1, id(f_small_bold), w).c_str());
-          if (route_known && !part[0].empty() && w - lw > 50)
-            it.print(x + w, y + 3, id(f_tiny), ink, TextAlign::TOP_RIGHT, fit(part[0], id(f_tiny), w - lw - 12).c_str());
-          it.print(x, y + 28, id(f_small), ink, fit(std::string(alt_s) + ", " + kmh_s + ", " + away_s, id(f_small), w).c_str());
+          // 28 bold when the airline fits the column, else 20 bold, then cut (layout spec 1.5.1)
+          const std::string airline = route_known && !part[0].empty() ? part[0] : id(feat_flight);
+          font::Font *af = text_w(airline, id(f_mid)) <= w ? id(f_mid) : id(f_small_bold);
+          it.print(16, af == id(f_mid) ? y - 2 : y + 2, af, ink, fit(airline, af, w).c_str());
+          if (airline == id(feat_flight)) {
+            route_or_type(16, y + 30, w);
+          } else {
+            const std::string fl = fit(id(feat_flight), id(f_mid), w / 2);
+            const int fw = text_w(fl, id(f_mid));
+            it.print(16, y + 30, id(f_mid), ink, fl.c_str());
+            route_or_type(16 + fw + 20, y + 30, w - fw - 20);
+          }
         }
+        const int bar_dy = portrait ? 62 : 66, bar_h = portrait ? 34 : 40;
+        if (id(feat_over)) {
+          it.filled_rectangle(16, y + bar_dy, w, bar_h, ink);
+          it.print(28, y + bar_dy + (bar_h - 20) / 2 - 6, id(f_mid), paper, "OVER THE HOUSE");
+          // Landscape has room for one time only: the clock time, which stays true while the e-paper waits for its
+          // next refresh (a countdown is wrong again seconds later). Portrait has room for both.
+          const std::string at = portrait ? when_text(true) : id(feat_over_at).empty() ? when_text(false) : "at " + id(feat_over_at);
+          it.print(x1 - 12, y + bar_dy + (bar_h - 20) / 2, id(f_small_bold), paper, TextAlign::TOP_RIGHT, at.c_str());
+        } else {
+          std::string facts = id(feat_type);
+          for (const char *v : {alt_s, kmh_s, away_s}) facts += (facts.empty() ? "" : ", ") + std::string(v);
+          it.print(16, y + (portrait ? 66 : 74), id(f_small), ink, fit(facts, id(f_small), w).c_str());
+        }
+      };
+      // Next days in cells for the combined views: name, icon 40, "high/low", and in landscape the bare rain chance.
+      // A "high/low" wider than its cell drops the degree signs ("-10/-15"), as the hours strip does for frost.
+      auto day_cells = [&](size_t n, int x0, int span, int y, bool rain) {
+        const float cw = (float) span / n;
+        auto nd = [](float t) { return std::isnan(t) ? std::string("-") : to_string((int) lroundf(t)); };
+        for (size_t i = 0; i < n; i++) {
+          auto &d = id(w_days)[i];
+          const int cx = x0 + (int) (cw * i + cw / 2);
+          it.print(cx, y, id(f_small_bold), ink, TextAlign::TOP_CENTER, id(w_day_names)[i].c_str());
+          icon(kind_of(d[2], true), 40, cx - 20, y + 24);
+          std::string hl = deg(d[0]) + "/" + deg(d[1]);
+          if (text_w(hl, id(f_small_bold)) > cw - 6) hl = nd(d[0]) + "/" + nd(d[1]);
+          it.print(cx, y + 68, id(f_small_bold), ink, TextAlign::TOP_CENTER, hl.c_str());
+          if (rain) it.print(cx, y + 92, id(f_small), ink, TextAlign::TOP_CENTER, rain_bare(d[3]).c_str());
+        }
+      };
+      // ---------- second weather place (layout spec section 5) ----------
+      // Drawn in the slot of the last forecast day, only while card2 holds; otherwise every view takes the one-place
+      // path unchanged, so with the switch off the screens are exactly the one-place screens.
+      const bool card2 = ${card2};
+      // Its name white on a black tab, so it can never be read as a day name. 28 bold when big and it fits, else
+      // 20 bold, then cut.
+      auto name_tab = [&](int x, int y, const std::string &name, int maxw, bool centre, bool big) {
+        font::Font *f = big && text_w(name, id(f_mid)) <= maxw - 16 ? id(f_mid) : id(f_small_bold);
+        const std::string t = fit(name, f, maxw - 16);
+        const int w = text_w(t, f) + 16, h = f == id(f_mid) ? 34 : 26;
+        const int x0 = centre ? x + (maxw - w) / 2 : x;
+        it.filled_rectangle(x0, y, w, h, ink);
+        it.print(x0 + 8, y + 2, f, paper, t.c_str());
+      };
+      // Its icon and temperature, centred together as one group in a card of width cw from x0. 40 bold, or 28 bold
+      // 8 px lower when the group would not fit.
+      auto card_now = [&](int x0, int cw, int isz, int y_icon, int y_big) {
+        const std::string t = deg(id(w2_now)[0]);
+        font::Font *tf = text_w(t, id(f_big)) <= cw - isz - 6 ? id(f_big) : id(f_mid);
+        const int gx = x0 + (cw - (isz + 6 + text_w(t, tf))) / 2;
+        icon(kind_of(id(w2_now)[1], std::isnan(id(w2_now)[2]) || id(w2_now)[2] > 0.5f), isz, gx, y_icon);
+        it.print(gx + isz + 6, tf == id(f_big) ? y_big : y_big + 8, tf, ink, t.c_str());
+      };
+      // Combined views: the card in the last day cell's place, behind a hairline at hx, to the column edge x1. Same
+      // rows as the day cells: name (on its tab), icon and temperature, "high/low", and in landscape the rain chance.
+      auto card_cell = [&](int hx, int y, bool rain, int x1) {
+        const int cx0 = hx + 8, cw = x1 - cx0, cx = cx0 + cw / 2;
+        it.line(hx, y + 2, hx, y + (rain ? 112 : 88), ink);
+        name_tab(cx0, y - 2, id(place2_name_v), cw, true, false);
+        card_now(cx0, cw, 40, y + 24, y + 22);
+        std::string hl = deg(id(w2_day)[0]) + "/" + deg(id(w2_day)[1]);
+        if (text_w(hl, id(f_small_bold)) > cw - 6)
+          hl = (std::isnan(id(w2_day)[0]) ? std::string("-") : to_string((int) lroundf(id(w2_day)[0]))) + "/" +
+               (std::isnan(id(w2_day)[1]) ? std::string("-") : to_string((int) lroundf(id(w2_day)[1])));
+        it.print(cx, y + 68, id(f_small_bold), ink, TextAlign::TOP_CENTER, hl.c_str());
+        if (rain) it.print(cx, y + 92, id(f_small), ink, TextAlign::TOP_CENTER, rain_bare(id(w2_day)[3]).c_str());
       };
 
       // ================= the views =================
-      // Grid (review section 0): rules 10 px from the edge, text 16 px (x 16, right text at 784 or 464)
+      // Grid (layout spec 2 Dec 2026, section 1): a 16 px margin on all four sides for text, rules and bars alike
+      // (x 16 to 784 or 464); only the radar ticks may reach 6 px into it. Landscape planes and combined: left column
+      // x 16..380, hairline x 388, radar column to 784.
+      // Planes view (spec section 2): the bottom slot belongs to "over the house" (the banner) or, when no plane is
+      // over, to "Last one over". The stack above it (head, route, facts) is centred in the height the slot leaves,
+      // by one offset dy, so the pane no longer hangs from the top.
+      const bool pl_over = !id(feat_flight).empty() && id(feat_over);
+      const bool pl_last = !pl_over && !id(last_overhead).empty();
       if (vw == 0 && !portrait) {
         // ---- planes, landscape ----
+        const int dy = pl_over ? 0 : pl_last ? 16 : 48;
         if (!id(feat_flight).empty()) {
-          plane_head(16);
-          it.image(16, 180, pick_silhouette(id(feat_type)), ink, paper);
-          stat(168, 182, "Height", alt_s, id(f_mid));
-          stat(168, 238, "Speed", kmh_s, id(f_mid));
-          stat(168, 294, "Away", away_s, id(f_mid));
-          // 20 px lower into the room the footer line left
-          if (id(feat_over)) {
-            it.filled_rectangle(10, 375, 375, 72, ink);
-            it.print(22, 380, id(f_mid), paper, "OVER THE HOUSE");
-            it.print(22, 412, id(f_mid), paper, fit(when_text(true), id(f_mid), 355).c_str());
+          plane_head(16 + dy);
+          it.image(16, 219 + dy, pick_silhouette(id(feat_type)), ink, paper);
+          stat(168, 198 + dy, "Height", alt_s, id(f_mid));
+          stat(168, 258 + dy, "Speed", kmh_s, id(f_mid));
+          stat(168, 318 + dy, "Away", away_s, id(f_mid));
+          if (pl_over) {
+            it.filled_rectangle(16, 384, 364, 80, ink);
+            it.print(28, 392, id(f_mid), paper, "OVER THE HOUSE");
+            it.print(28, 426, id(f_mid), paper, fit(when_text(true), id(f_mid), 340).c_str());
           }
         } else {
-          no_planes(195, 40, 364);
+          no_planes(198, pl_last ? 96 : 126, 364);
         }
-        if (!id(last_overhead).empty() && !id(feat_over))
-          it.print(16, 420, id(f_small), ink, fit("Last one over: " + id(last_overhead), id(f_small), 364).c_str());
-        // The radar cannot grow here (the 385 px column holds radar_px), so it is centred on the full height
-        it.line(395, 10, 395, 444, ink);
-        radar(598, 240, 784, 10);
-        range_corner(784, 10);
-        trouble_note(true);
+        if (pl_last) {
+          it.print(16, 414, id(f_small), ink, "Last one over");
+          it.print(16, 438, id(f_small_bold), ink, fit(id(last_overhead), id(f_small_bold), 364).c_str());
+        }
+        // The radar cannot grow here (the 396 px column holds radar_px), so it is centred on the full height; its
+        // ring ends on the 16 px text margin
+        it.line(388, 16, 388, 464, ink);
+        radar(592, 240, 784, 16);
+        range_corner(784, 16);
+        trouble_note(true, wifi_hl_planes);
       } else if (vw == 0) {
         // ---- planes, portrait: radar on top, facts below ----
-        // The room the footer line left: a bigger radar (radar_px 204 in portrait) and the facts 20 px lower
-        radar(240, 216, 464, 8);
-        range_corner(464, 8);
-        it.line(10, 430, 470, 430, ink);
+        // Radar on top (radar_px 200 in portrait, clear of the top margin and the rule), the facts below it
+        radar(240, 220, 464, 16);
+        range_corner(464, 16);
+        it.line(16, 436, 464, 436, ink);
+        const int dy = pl_over ? 0 : pl_last ? 6 : 18;
         if (!id(feat_flight).empty()) {
-          plane_head(440);
-          it.image(16, 592, pick_silhouette(id(feat_type)), ink, paper);
-          stat(168, 594, "Height", alt_s, id(f_mid));
-          stat(320, 594, "Speed", kmh_s, id(f_mid));
-          stat(168, 650, "Away", away_s, id(f_mid));
-          if (id(feat_over)) {
-            it.filled_rectangle(10, 726, 460, 46, ink);
-            it.print(20, 734, id(f_mid), paper, "OVER THE HOUSE");
-            it.print(460, 740, id(f_small_bold), paper, TextAlign::TOP_RIGHT, when_text(true).c_str());
+          plane_head(448 + dy);
+          it.image(16, 594 + dy, pick_silhouette(id(feat_type)), ink, paper);
+          stat(168, 596 + dy, "Height", alt_s, id(f_mid));
+          stat(320, 596 + dy, "Speed", kmh_s, id(f_mid));
+          stat(168, 654 + dy, "Away", away_s, id(f_mid));
+          if (pl_over) {
+            it.filled_rectangle(16, 728, 448, 42, ink);
+            it.print(28, 732, id(f_mid), paper, "OVER THE HOUSE");
+            it.print(452, 738, id(f_small_bold), paper, TextAlign::TOP_RIGHT, when_text(true).c_str());
           }
         } else {
-          no_planes(240, 445, 448);
+          no_planes(240, pl_last ? 480 : 500, 448);
         }
-        if (!id(last_overhead).empty() && !id(feat_over))
-          it.print(16, 740, id(f_small), ink, fit("Last one over: " + id(last_overhead), id(f_small), 448).c_str());
-        trouble_note(true);
+        if (pl_last) {
+          it.print(16, 740, id(f_small), ink, "Last one over");
+          it.print(464, 740, id(f_small_bold), ink, TextAlign::TOP_RIGHT, fit(id(last_overhead), id(f_small_bold), 310).c_str());
+        }
+        trouble_note(true, wifi_hl_planes);
       } else if (vw == 1 && !portrait) {
         // ---- weather, landscape (review section 1) ----
         if (id(w_have)) {
-          it.print(16, 10, id(f_mid), ink, fit(place, id(f_mid), 272).c_str());
-          icon(kind_of(id(w_now)[2], day_now), 96, 12, 48);
-          big_temp(124, 46, id(f_temp96), 165);
-          it.print(16, 152, id(f_mid), ink, fit(wtext(id(w_now)[2]), id(f_mid), 272).c_str());
+          // Content box y 24..444 in both columns (layout spec 3.1), both columns end together
+          it.print(16, 18, id(f_mid), ink, fit(place, id(f_mid), 272).c_str());
+          icon(kind_of(id(w_now)[2], day_now), 96, 12, 54);
+          big_temp(124, 52, id(f_temp96), 165);
+          it.print(16, 156, id(f_mid), ink, fit(wtext(id(w_now)[2]), id(f_mid), 272).c_str());
+          // One table of four rows: the values are what people look up ("do I need a coat"), so 28 bold, labels 20
           auto row = [&](int y, const char *l, const std::string &v) {
-            it.print(16, y, id(f_small), ink, l);
-            it.print(288, y, id(f_small_bold), ink, TextAlign::TOP_RIGHT, v.c_str());
+            it.print(16, y + 7, id(f_small), ink, l);
+            it.print(288, y, id(f_mid), ink, TextAlign::TOP_RIGHT, fit(v, id(f_mid), 260 - text_w(l, id(f_small))).c_str());
           };
-          row(192, "Feels like", deg(id(w_now)[1]));
-          row(220, "Wind", wind_text(true));
-          row(248, "Rain chance", rain_now());
-          // "Today" as a section title; white space, not a rule, separates it from the rows above. The rows below
-          // the hours sit lower, spread into the room the footer line left (the note strip stays free).
-          it.print(16, 306, id(f_small_bold), ink, "Today");
-          it.print(16, 332, id(f_mid), ink, (deg(id(w_hi)) + " high   " + deg(id(w_lo)) + " low").c_str());
+          row(208, "Feels like", deg(id(w_now)[1]));
+          row(248, "Wind", wind_text(true));
+          row(288, "Rain chance", rain_now());
+          row(328, "Today", deg(id(w_hi)) + " / " + deg(id(w_lo)));
           if (!id(w_rise).empty()) {
-            sun_icon(true, 40, 12, 394);
-            it.print(58, 402, id(f_mid), ink, id(w_rise).c_str());
-            sun_icon(false, 40, 150, 394);
-            it.print(196, 402, id(f_mid), ink, id(w_set).c_str());
+            sun_icon(true, 40, 14, 400);
+            it.print(58, 408, id(f_mid), ink, id(w_rise).c_str());
+            sun_icon(false, 40, 152, 400);
+            it.print(196, 408, id(f_mid), ink, id(w_set).c_str());
           }
-          it.line(304, 10, 304, 444, ink);
-          hours_strip(320, 464, 12, 42, 70, 106, 56, 206, 166);
-          // Next days fill the column down to the note strip, in fixed rows
-          size_t n = id(w_days).size();
+          it.line(304, 24, 304, 444, ink);
+          hours_strip(320, 464, 20, 50, 78, 114, 56, 224, 180);
+          // Next days fill the column down to the note row, in fixed rows. With the second place card: at most 3
+          // days in x 320..608, the card in the last slot (layout spec 5.3).
+          const size_t n = card2 ? std::min<size_t>(id(w_days).size(), 3) : id(w_days).size();
           if (n > 0) {
-            it.print(320, 236, id(f_small_bold), ink, days_title(n).c_str());
-            float cw = 464.0f / n;
+            it.print(320, 248, id(f_small_bold), ink, days_title(n).c_str());
+            float cw = (card2 ? 288.0f : 464.0f) / n;
             for (size_t i = 0; i < n; i++) {
               auto &d = id(w_days)[i];
               int cx = 320 + (int) (cw * i + cw / 2);
-              it.print(cx, 272, id(f_small_bold), ink, TextAlign::TOP_CENTER, id(w_day_names)[i].c_str());
-              icon(kind_of(d[2], true), 56, cx - 28, 304);
+              it.print(cx, 274, id(f_mid), ink, TextAlign::TOP_CENTER, id(w_day_names)[i].c_str());
+              icon(kind_of(d[2], true), 56, cx - 28, 308);
               it.print(cx - 4, 370, id(f_mid), ink, TextAlign::TOP_RIGHT, deg(d[0]).c_str());
               it.print(cx + 2, 376, id(f_small), ink, deg(d[1]).c_str());
-              it.print(cx, 412, n <= 4 ? id(f_small) : id(f_tiny), ink, TextAlign::TOP_CENTER, rain_word(d[3], d[2]).c_str());
+              // Five days (global model) leave 92 px cells: the bare percent, still 20 px
+              it.print(cx, 412, id(f_small), ink, TextAlign::TOP_CENTER, (n <= 4 ? rain_word(d[3], d[2]) : rain_bare(d[3])).c_str());
             }
           }
+          if (card2) {
+            // The card: same rows as the day cells, one large current temperature
+            it.line(620, 248, 620, 436, ink);
+            name_tab(632, 272, id(place2_name_v), 152, true, true);
+            card_now(632, 152, 56, 308, 314);
+            it.print(704, 370, id(f_mid), ink, TextAlign::TOP_RIGHT, deg(id(w2_day)[0]).c_str());
+            it.print(710, 376, id(f_small), ink, deg(id(w2_day)[1]).c_str());
+            it.print(708, 412, id(f_small), ink, TextAlign::TOP_CENTER, fit(rain_word(id(w2_day)[3], id(w2_day)[2]), id(f_small), 152).c_str());
+          }
         } else {
-          it.print(16, 10, id(f_mid), ink, fit(place, id(f_mid), 768).c_str());
-          no_weather(400, 44, 446, 112);
+          // The place name centred above the picture, like the rest of this page (layout spec 6)
+          it.print(400, 18, id(f_mid), ink, TextAlign::TOP_CENTER, fit(place, id(f_mid), 768).c_str());
+          no_weather(400, 44, 446, 112, 112, "");
         }
-        trouble_note(false);
+        trouble_note(false, wifi_hl_weather);
       } else if (vw == 1) {
         // ---- weather, portrait (review section 2) ----
         if (id(w_have)) {
@@ -1906,13 +2202,14 @@ display:
             sun_icon(false, 40, 340, 280);
             it.print(384, 287, id(f_mid), ink, id(w_set).c_str());
           }
-          it.line(10, 336, 470, 336, ink);
-          hours_strip(16, 448, 348, 378, 404, 438, 40, 522, 490);
+          it.line(16, 336, 464, 336, ink);
+          hours_strip(16, 448, 348, 378, 404, 438, 40, 526, 492);
           // Rows with a shared low-to-high bar so the days compare at a glance. At most 4 rows fit above the
           // note strip, at a 46 px step now that the footer line is gone, so a fifth day (global model) is left out here.
-          size_t n = std::min<size_t>(id(w_days).size(), 4);
+          // With the second place card: 3 rows at a 44 px step, the card in a band below them (layout spec 5.3)
+          size_t n = std::min<size_t>(id(w_days).size(), card2 ? 3 : 4);
           if (n > 0) {
-            it.print(16, 546, id(f_small_bold), ink, days_title(n).c_str());
+            it.print(16, 550, id(f_small_bold), ink, days_title(n).c_str());
             float tmin = 1e9, tmax = -1e9;
             for (size_t i = 0; i < n; i++) { tmin = std::min(tmin, id(w_days)[i][1]); tmax = std::max(tmax, id(w_days)[i][0]); }
             tmin -= 1; tmax += 1;
@@ -1920,7 +2217,7 @@ display:
             auto sc = [&](float t) { return bx0 + (int) ((t - tmin) / std::max(1.0f, tmax - tmin) * (bx1 - bx0)); };
             for (size_t i = 0; i < n; i++) {
               auto &d = id(w_days)[i];
-              int y = 578 + i * 46;
+              int y = card2 ? 578 + i * 44 : 584 + i * 46;
               it.print(16, y + 9, id(f_small_bold), ink, id(w_day_names)[i].c_str());
               icon(kind_of(d[2], true), 40, 64, y);
               it.print(156, y + 9, id(f_small), ink, TextAlign::TOP_RIGHT, deg(d[1]).c_str());
@@ -1933,97 +2230,91 @@ display:
                 it.filled_circle((a + b) / 2, y + 20, 5, ink);
               }
               it.print(324, y + 9, id(f_small_bold), ink, deg(d[0]).c_str());
-              it.print(464, y + 11, id(f_tiny), ink, TextAlign::TOP_RIGHT, rain_word(d[3], d[2]).c_str());
+              it.print(464, y + 9, id(f_small), ink, TextAlign::TOP_RIGHT, rain_word(d[3], d[2]).c_str());
             }
           }
+          if (card2) {
+            it.line(16, 710, 464, 710, ink);
+            name_tab(16, 720, id(place2_name_v), 176, false, false);
+            it.print(16, 747, id(f_small), ink, fit(wtext(id(w2_now)[1]), id(f_small), 176).c_str());
+            icon(kind_of(id(w2_now)[1], std::isnan(id(w2_now)[2]) || id(w2_now)[2] > 0.5f), 40, 200, 724);
+            const std::string t2 = deg(id(w2_now)[0]);
+            if (text_w(t2, id(f_big)) <= 96) it.print(248, 721, id(f_big), ink, t2.c_str());
+            else it.print(248, 729, id(f_mid), ink, t2.c_str());
+            it.print(464, 722, id(f_small_bold), ink, TextAlign::TOP_RIGHT, (deg(id(w2_day)[0]) + " / " + deg(id(w2_day)[1])).c_str());
+            it.print(464, 747, id(f_small), ink, TextAlign::TOP_RIGHT, rain_word(id(w2_day)[3], id(w2_day)[2]).c_str());
+          }
         } else {
-          it.print(16, 10, id(f_mid), ink, fit(place, id(f_mid), 448).c_str());
-          no_weather(240, 44, 770, 112);
+          // The place name centred 52 px above the picture, so it belongs to the block (layout spec 6)
+          no_weather(240, 44, 770, 112, 112, place);
         }
-        trouble_note(false);
+        trouble_note(false, wifi_hl_weather);
       } else if (!portrait) {
-        // ---- planes and weather, landscape: weather left, radar right (review section 5) ----
+        // ---- planes and weather, landscape: weather left, radar right (layout spec 4.2) ----
+        // No sunrise and sunset in this view (they stay in the weather view): the room goes to the plane block
+        if (id(w_have)) {
+          icon(kind_of(id(w_now)[2], day_now), 96, 12, 14);
+          big_temp(120, 14, id(f_temp80), 150);
+          it.print(121, 102, id(f_small_bold), ink, fit(wtext(id(w_now)[2]), id(f_small_bold), 259).c_str());
+          // Place name top right, in the room the big temperature leaves; 28 bold when it fits there, else 20 bold
+          const int tw = text_w(deg(id(w_now)[0]), id(f_temp80));
+          const int room = 380 - (120 + tw) - 12;
+          if (text_w(place, id(f_mid)) <= room) it.print(380, 14, id(f_mid), ink, TextAlign::TOP_RIGHT, place.c_str());
+          else it.print(380, 18, id(f_small_bold), ink, TextAlign::TOP_RIGHT, fit(place, id(f_small_bold), std::max(room, 60)).c_str());
+          it.print(380, 42, id(f_small), ink, TextAlign::TOP_RIGHT, "today");
+          // Frost: "-8° / -12°" in 28 bold would run into a "-10°" temperature, so it drops to 20 bold (spec 1.5.5)
+          const std::string pair = deg(id(w_hi)) + " / " + deg(id(w_lo));
+          if (380 - text_w(pair, id(f_mid)) < 120 + tw + 12) it.print(380, 70, id(f_small_bold), ink, TextAlign::TOP_RIGHT, pair.c_str());
+          else it.print(380, 64, id(f_mid), ink, TextAlign::TOP_RIGHT, pair.c_str());
+          stat(16, 136, "Feels like", deg(id(w_now)[1]), id(f_small_bold));
+          stat(130, 136, "Wind", wind_text(true), id(f_small_bold));
+          stat(290, 136, "Rain", rain_now(), id(f_small_bold));
+          it.line(16, 194, 380, 194, ink);
+          const size_t n = card2 ? std::min<size_t>(id(w_days).size(), 3) : id(w_days).size();
+          if (n > 0) day_cells(n, 16, card2 ? 216 : 364, 206, true);
+          if (card2) card_cell(240, 206, true, 380);
+        } else {
+          // One centred block, no empty band between rules
+          it.print(16, 14, id(f_mid), ink, fit(place, id(f_mid), 364).c_str());
+          no_weather(198, 50, 320, 96, 112, "");
+        }
+        it.line(16, 336, 380, 336, ink);
+        plane_block(352, 380);
+        it.line(388, 16, 388, 464, ink);
+        radar(592, 240, 784, 16);
+        range_corner(784, 16);
+        trouble_note(true, wifi_hl_planes || wifi_hl_weather);
+      } else {
+        // ---- planes and weather, portrait: weather on top, radar below (layout spec 4.3) ----
         if (id(w_have)) {
           icon(kind_of(id(w_now)[2], day_now), 96, 12, 12);
-          big_temp(120, 12, id(f_temp80), 150);
-          it.print(121, 100, id(f_small_bold), ink, fit(wtext(id(w_now)[2]), id(f_small_bold), 259).c_str());
-          // Place name top right, in the room the big temperature leaves
-          int room = 380 - (120 + text_w(deg(id(w_now)[0]), id(f_temp80))) - 12;
-          it.print(380, 10, id(f_small_bold), ink, TextAlign::TOP_RIGHT, fit(place, id(f_small_bold), std::max(room, 60)).c_str());
-          it.print(380, 38, id(f_tiny), ink, TextAlign::TOP_RIGHT, "today");
-          it.print(380, 56, id(f_mid), ink, TextAlign::TOP_RIGHT, (deg(id(w_hi)) + " / " + deg(id(w_lo))).c_str());
-          stat(16, 134, "Feels like", deg(id(w_now)[1]), id(f_small_bold));
-          stat(130, 134, "Wind", wind_text(true), id(f_small_bold));
-          stat(290, 134, "Rain", rain_now(), id(f_small_bold));
-          if (!id(w_rise).empty()) {
-            sun_icon(true, 30, 12, 186);
-            it.print(48, 192, id(f_small_bold), ink, id(w_rise).c_str());
-            sun_icon(false, 30, 130, 186);
-            it.print(166, 192, id(f_small_bold), ink, id(w_set).c_str());
-          }
-          it.line(10, 228, 385, 228, ink);
-          size_t n = id(w_days).size();
-          if (n > 0) {
-            float cw = 375.0f / n;
-            for (size_t i = 0; i < n; i++) {
-              auto &d = id(w_days)[i];
-              int cx = 10 + (int) (cw * i + cw / 2);
-              it.print(cx, 236, id(f_tiny_bold), ink, TextAlign::TOP_CENTER, id(w_day_names)[i].c_str());
-              icon(kind_of(d[2], true), 40, cx - 20, 258);
-              it.print(cx, 304, id(f_small_bold), ink, TextAlign::TOP_CENTER, (deg(d[0]) + "/" + deg(d[1])).c_str());
-              it.print(cx, 328, id(f_tiny), ink, TextAlign::TOP_CENTER, rain_word(d[3], d[2]).c_str());
-            }
-          }
-        } else {
-          it.print(16, 10, id(f_small_bold), ink, fit(place, id(f_small_bold), 364).c_str());
-          no_weather(195, 36, 226, 56);
-          it.line(10, 228, 385, 228, ink);
-        }
-        // The plane lines 20 px lower and the radar centred on the full height, in the room the footer line left
-        it.line(10, 372, 385, 372, ink);
-        plane_lines(16, 388, 364);
-        it.line(395, 10, 395, 444, ink);
-        radar(598, 240, 784, 10);
-        range_corner(784, 10);
-        trouble_note(true);
-      } else {
-        // ---- planes and weather, portrait: weather on top, radar below (review section 6) ----
-        if (id(w_have)) {
-          it.print(16, 8, id(f_mid), ink, fit(place, id(f_mid), 448).c_str());
-          icon(kind_of(id(w_now)[2], day_now), 96, 12, 38);
-          big_temp(116, 42, id(f_temp80), 175);
-          it.print(116, 130, id(f_small_bold), ink, fit(wtext(id(w_now)[2]), id(f_small_bold), 184).c_str());
+          big_temp(116, 16, id(f_temp80), 175);
+          it.print(116, 104, id(f_small_bold), ink, fit(wtext(id(w_now)[2]), id(f_small_bold), 184).c_str());
+          // Place name top right beside the temperature (no row of its own), 20 bold when 28 does not fit there
+          const int room = 464 - (116 + text_w(deg(id(w_now)[0]), id(f_temp80))) - 12;
+          if (text_w(place, id(f_mid)) <= room) it.print(464, 12, id(f_mid), ink, TextAlign::TOP_RIGHT, place.c_str());
+          else it.print(464, 16, id(f_small_bold), ink, TextAlign::TOP_RIGHT, fit(place, id(f_small_bold), std::max(room, 60)).c_str());
           auto row = [&](int y, const char *l, const std::string &v) {
             it.print(308, y, id(f_small), ink, l);
             it.print(464, y, id(f_small_bold), ink, TextAlign::TOP_RIGHT, v.c_str());
           };
-          row(44, "Feels", deg(id(w_now)[1]));
+          row(46, "Feels", deg(id(w_now)[1]));
           row(70, "Wind", wind_text(false));
-          row(96, "Rain", rain_now());
-          row(122, "Today", deg(id(w_hi)) + "/" + deg(id(w_lo)));
-          it.line(10, 158, 470, 158, ink);
-          size_t n = id(w_days).size();
-          if (n > 0) {
-            float cw = 448.0f / n;
-            for (size_t i = 0; i < n; i++) {
-              auto &d = id(w_days)[i];
-              int cx = 16 + (int) (cw * i + cw / 2);
-              it.print(cx, 166, id(f_tiny_bold), ink, TextAlign::TOP_CENTER, id(w_day_names)[i].c_str());
-              icon(kind_of(d[2], true), 40, cx - 20, 188);
-              it.print(cx, 234, id(f_small_bold), ink, TextAlign::TOP_CENTER, (deg(d[0]) + "/" + deg(d[1])).c_str());
-            }
-          }
+          row(94, "Rain", rain_now());
+          row(118, "Today", deg(id(w_hi)) + "/" + deg(id(w_lo)));
+          it.line(16, 144, 464, 144, ink);
+          const size_t n = card2 ? std::min<size_t>(id(w_days).size(), 3) : id(w_days).size();
+          if (n > 0) day_cells(n, 16, card2 ? 264 : 448, 152, false);
+          if (card2) card_cell(288, 152, false, 464);
         } else {
-          it.print(16, 8, id(f_mid), ink, fit(place, id(f_mid), 448).c_str());
-          no_weather(240, 40, 156, 40);
-          it.line(10, 158, 470, 158, ink);
+          it.print(16, 12, id(f_mid), ink, fit(place, id(f_mid), 448).c_str());
+          no_weather(240, 44, 240, 96, 96, "");
         }
-        it.line(10, 266, 470, 266, ink);
-        plane_lines(16, 282, 448);
-        // Bigger radar (radar_px 204 in portrait), 12 px lower, in the room the footer line left
-        radar(240, 562, 464, 344);
-        range_corner(464, 344);
-        trouble_note(true);
+        it.line(16, 248, 464, 248, ink);
+        plane_block(258, 464);
+        radar(240, 566, 464, 358);
+        range_corner(464, 358);
+        trouble_note(true, wifi_hl_planes || wifi_hl_weather);
       }
 
 script:
@@ -2301,24 +2592,34 @@ script:
             }
           }
           id(wx_global) = id(set_source).active_index().value_or(0) == 1;
-          // Place name as typed, with accents folded (the fonts hold only ASCII) and control characters dropped
+          // Place names as typed, with accents folded (the fonts hold only ASCII) and control characters dropped
           {
-            static const char *tab =
-                "AAAAAAACEEEEIIIIDNOOOOOxOUUUUYTsaaaaaaaceeeeiiiidnooooo/ouuuuyty"
-                "AaAaAaCcCcCcCcDdDdEeEeEeEeEeGgGgGgGgHhHhIiIiIiIiIiIiJjKkkLlLlLlLlLlNnNnNnnNnOoOoOoOoRrRrRrSsSsSsSsTtTtTtUuUuUuUuUuUuWwYyYZzZzZzs";
-            const std::string &in = id(set_place).state;
-            std::string out;
-            for (size_t i = 0; i < in.size() && out.size() < 40; i++) {
-              uint8_t c = in[i];
-              if (c >= 0x20 && c < 0x7F) { out += (char) c; continue; }
-              if (c < 0x80) continue;
-              uint32_t cp = 0; int more = 0;
-              if ((c & 0xE0) == 0xC0) { cp = c & 0x1F; more = 1; }
-              else if ((c & 0xF0) == 0xE0) { cp = c & 0x0F; more = 2; }
-              else if ((c & 0xF8) == 0xF0) { cp = c & 0x07; more = 3; }
-              for (int j = 0; j < more && i + 1 < in.size(); j++) cp = (cp << 6) | (in[++i] & 0x3F);
-              out += (cp >= 0xC0 && cp < 0x180) ? tab[cp - 0xC0] : '?';
+            auto fold = [](const std::string &in) -> std::string {
+              static const char *tab =
+                  "AAAAAAACEEEEIIIIDNOOOOOxOUUUUYTsaaaaaaaceeeeiiiidnooooo/ouuuuyty"
+                  "AaAaAaCcCcCcCcDdDdEeEeEeEeEeGgGgGgGgHhHhIiIiIiIiIiIiJjKkkLlLlLlLlLlNnNnNnnNnOoOoOoOoRrRrRrSsSsSsSsTtTtTtUuUuUuUuUuUuWwYyYZzZzZzs";
+              std::string out;
+              for (size_t i = 0; i < in.size() && out.size() < 40; i++) {
+                uint8_t c = in[i];
+                if (c >= 0x20 && c < 0x7F) { out += (char) c; continue; }
+                if (c < 0x80) continue;
+                uint32_t cp = 0; int more = 0;
+                if ((c & 0xE0) == 0xC0) { cp = c & 0x1F; more = 1; }
+                else if ((c & 0xF0) == 0xE0) { cp = c & 0x0F; more = 2; }
+                else if ((c & 0xF8) == 0xF0) { cp = c & 0x07; more = 3; }
+                for (int j = 0; j < more && i + 1 < in.size(); j++) cp = (cp << 6) | (in[++i] & 0x3F);
+                out += (cp >= 0xC0 && cp < 0x180) ? tab[cp - 0xC0] : '?';
+              }
+              return out;
+            };
+            const std::string out = fold(id(set_place).state);
+            // Second weather place: only its own globals and its own line on the page
+            if (id(set_place2).has_state()) {
+              id(place2_name_v) = fold(id(set_place2).state);
+              if (!id(place2_show).has_state() || id(place2_show).state != id(place2_name_v)) id(place2_show).publish_state(id(place2_name_v));
             }
+            if (id(set_lat2).has_state() && !std::isnan(id(set_lat2).state)) id(place2_lat_v) = id(set_lat2).state;
+            if (id(set_lon2).has_state() && !std::isnan(id(set_lon2).state)) id(place2_lon_v) = id(set_lon2).state;
             if (id(set_place).has_state()) {
               id(place_name_v) = out;
               // Without a real place the setting holds the fallback place: say so on the page, so the owner knows
@@ -2380,6 +2681,14 @@ script:
           then:
             - script.execute: fetch_weather
             - script.wait: fetch_weather
+            # The second place in the same round, right after the home one, when it is due. A new home, a new source
+            # or a view change never resets it: it has its own place and always the Global source.
+            - if:
+                condition:
+                  lambda: 'return ${place2_on} && (id(wx2_last_try) == 0 || millis() - id(wx2_last_try) >= ${wx2_wait_min} * 60000UL);'
+                then:
+                  - script.execute: fetch_weather2
+                  - script.wait: fetch_weather2
       - if:
           condition:
             lambda: 'return id(planes_dirty) && ${work_ok};'
@@ -2393,14 +2702,18 @@ script:
   # Looks a place name up with Open-Meteo's geocoding and, on a hit, sets place name, latitude and longitude
   # from the first result, then refetches. On no result or an error nothing changes; "Last lookup" says why.
   # The typed text only ever goes, URL-encoded and capped at 60 bytes, into the name= query parameter.
+  # target 0 fills the home place, 1 the second weather place (stored apart; the home place is never touched then).
   - id: geocode
     mode: single
     parameters:
       query: string
+      target: int
     then:
       - lambda: |-
           id(geo_query) = "";
           id(geo_hit) = false;
+          // The response handler below runs as its own trigger and cannot see this parameter: kept in a global
+          id(geo_target) = target;
           if ((strcmp("${demo}", "false") != 0)) { id(geo_status).publish_state("Demo mode: place lookup is off"); return; }
           std::string q = query.substr(0, 60);
           while (!q.empty() && q.back() == ' ') q.pop_back();
@@ -2427,8 +2740,10 @@ script:
                 on_response:
                   then:
                     - lambda: |-
+                        // A second place lookup says so, so "Last lookup" (shown in Location) never reads as a new home
+                        const std::string pre = id(geo_target) == 1 ? "Second place: " : "";
                         if (response->status_code != 200) {
-                          id(geo_status).publish_state("Lookup failed (HTTP " + to_string(response->status_code) + "), nothing changed");
+                          id(geo_status).publish_state(pre + "Lookup failed (HTTP " + to_string(response->status_code) + "), nothing changed");
                           return;
                         }
                         std::string name, region, cc;
@@ -2455,27 +2770,39 @@ script:
                         bool lat_ok = std::isfinite(lat) && lat >= -90 && lat <= 90;
                         bool lon_ok = std::isfinite(lon) && lon >= -180 && lon <= 180;
                         if (name.empty() || !lat_ok || !lon_ok) {
-                          id(geo_status).publish_state("Place not found, nothing changed");
+                          id(geo_status).publish_state(pre + "Place not found, nothing changed");
                           return;
                         }
-                        // Write all three, then one setting change (the guard stops three refetches)
-                        id(geo_busy) = true;
-                        id(set_lat).make_call().set_value(lat).perform();
-                        id(set_lon).make_call().set_value(lon).perform();
-                        id(set_place).make_call().set_value(name).perform();
-                        id(geo_busy) = false;
-                        char buf[128];
-                        snprintf(buf, sizeof(buf), "Found %s, %s %s (%.4f, %.4f)", name.c_str(), region.c_str(), cc.c_str(), lat, lon);
+                        if (id(geo_target) == 1) {
+                          // Second place: its own three values (no on_value), then place2_changed below, once
+                          id(set_lat2).make_call().set_value(lat).perform();
+                          id(set_lon2).make_call().set_value(lon).perform();
+                          id(set_place2).make_call().set_value(name).perform();
+                        } else {
+                          // Write all three, then one setting change (the guard stops three refetches)
+                          id(geo_busy) = true;
+                          id(set_lat).make_call().set_value(lat).perform();
+                          id(set_lon).make_call().set_value(lon).perform();
+                          id(set_place).make_call().set_value(name).perform();
+                          id(geo_busy) = false;
+                        }
+                        char buf[160];
+                        snprintf(buf, sizeof(buf), "%sFound %s, %s %s (%.4f, %.4f)", pre.c_str(), name.c_str(), region.c_str(), cc.c_str(), lat, lon);
                         id(geo_status).publish_state(buf);
                         id(geo_hit) = true;
                     - if:
                         condition:
-                          lambda: 'return id(geo_hit);'
+                          lambda: 'return id(geo_hit) && id(geo_target) == 0;'
                         then:
                           - script.execute: { id: setting_changed, kind: 0 }
+                    - if:
+                        condition:
+                          lambda: 'return id(geo_hit) && id(geo_target) == 1;'
+                        then:
+                          - script.execute: place2_changed
                 on_error:
                   then:
-                    - lambda: 'id(geo_status).publish_state("Lookup failed (no answer), nothing changed");'
+                    - lambda: 'id(geo_status).publish_state(std::string(id(geo_target) == 1 ? "Second place: " : "") + "Lookup failed (no answer), nothing changed");'
 
   # ---------- planes: get the list, look up the route, then decide about the screen ----------
   - id: fetch
@@ -3017,12 +3344,30 @@ script:
           bool due = id(wx_last_try) == 0 || millis() - id(wx_last_try) >= wait_min * 60000UL;
           // No Wi-Fi: not a try at all (no backoff step used up); it is asked as soon as Wi-Fi is back
           id(weather_dirty) = wanted && due && ${net_up};
+          // Second place: the same rhythm and rules with its own counter, only while it is in use and the weather is
+          // wanted (never at night: this script only runs while work_ok holds)
+          const uint32_t wait2 = ${wx2_wait_min};
+          id(wx2_due) = wanted && ${net_up} && ${place2_on} &&
+                        (id(wx2_last_try) == 0 || millis() - id(wx2_last_try) >= wait2 * 60000UL);
       - if:
           condition:
             lambda: 'return id(weather_dirty);'
           then:
             - script.execute: fetch_weather
             - script.wait: fetch_weather
+      # Right after the home place, never at the same time (the request runs inside the main loop anyway:
+      # http_request's play() blocks until the answer is read, http_request.h in 2026.9.1)
+      - if:
+          condition:
+            lambda: 'return id(wx2_due);'
+          then:
+            - script.execute: fetch_weather2
+            - script.wait: fetch_weather2
+      # One redraw for both answers
+      - if:
+          condition:
+            lambda: 'return id(weather_dirty) || id(wx2_due);'
+          then:
             - script.execute: redraw_if_changed
 
   - id: fetch_weather
@@ -3031,6 +3376,8 @@ script:
       - lambda: |-
           id(wx_ok) = false;
           id(wx_body) = nullptr;
+          // Home weather: a path that forgot to reset the target can never write it into the second place's slots
+          id(wx_target) = 0;
           id(wx_last_try) = std::max<uint32_t>(millis(), 1);
           // Stays unless on_response says more; on_error (no connection at all) keeps it too
           id(wx_why) = "Open-Meteo did not answer";
@@ -3155,6 +3502,102 @@ script:
                    (unsigned) heap_caps_get_free_size(MALLOC_CAP_INTERNAL));
           if (id(wx_fail) >= 3) id(w_have) = false;
 
+  # Second weather place (layout spec section 5.4). Its own request, never one combined request with the home place:
+  # a combined request with the MeteoSwiss model fails for both places when one lies outside that model's area. The
+  # place may be abroad, so it always uses Open-Meteo's own model choice (Global), whatever "Weather source" says.
+  # Only now and today are asked. Coordinates rounded to 2 decimals like the home request. Parsed by parse_weather
+  # with wx_target 1. Run only by fetch_weather_if_due and setting_changed, right after the home place.
+  - id: fetch_weather2
+    mode: queued
+    then:
+      - lambda: |-
+          id(wx2_ok) = false;
+          id(wx_body) = nullptr;
+          id(wx2_last_try) = std::max<uint32_t>(millis(), 1);
+      - if:
+          condition:
+            lambda: 'return (strcmp("${demo}", "false") != 0);'
+          then:
+            # Demo: a canned answer, no network. Lisbon gets a clear day; any other name the frost case (heavy snow,
+            # -12), to judge the narrowest layouts.
+            - lambda: |-
+                const bool lisbon = id(place2_name_v) == "Lisbon";
+                id(wx2_demo_body) = lisbon ?
+                    "{\"current\":{\"temperature_2m\":17.2,\"weather_code\":0,\"is_day\":1},"
+                    "\"daily\":{\"time\":[\"2026-01-01\"],\"weather_code\":[0],\"temperature_2m_max\":[18.4],"
+                    "\"temperature_2m_min\":[11],\"precipitation_probability_max\":[0]}}" :
+                    "{\"current\":{\"temperature_2m\":-12.3,\"weather_code\":75,\"is_day\":1},"
+                    "\"daily\":{\"time\":[\"2026-01-01\"],\"weather_code\":[75],\"temperature_2m_max\":[-8],"
+                    "\"temperature_2m_min\":[-15],\"precipitation_probability_max\":[90]}}";
+                id(wx_body) = &id(wx2_demo_body);
+                id(wx_target) = 1;
+            - script.execute: parse_weather
+            - lambda: 'id(wx_body) = nullptr; id(wx_target) = 0;'
+          else:
+            - http_request.get:
+                url: !lambda |-
+                  char u[320];
+                  snprintf(u, sizeof(u),
+                           "https://api.open-meteo.com/v1/forecast?latitude=%.2f&longitude=%.2f"
+                           "&current=temperature_2m,weather_code,is_day"
+                           "&daily=weather_code,temperature_2m_max,temperature_2m_min,precipitation_probability_max"
+                           "&timezone=auto&forecast_days=1",
+                           id(place2_lat_v), id(place2_lon_v));
+                  return std::string(u);
+                capture_response: true
+                max_response_buffer_size: 4kB   # about 800 bytes
+                on_response:
+                  then:
+                    - lambda: |-
+                        if (response->status_code == 200 && !body.empty()) { id(wx_body) = &body; return; }
+                        ESP_LOGW("weather", "second place: Open-Meteo answered %d with %u bytes", response->status_code,
+                                 (unsigned) body.size());
+                    - if:
+                        condition:
+                          lambda: 'return id(wx_body) != nullptr;'
+                        then:
+                          - lambda: 'id(wx_target) = 1;'
+                          - script.execute: parse_weather
+                          - lambda: 'id(wx_body) = nullptr; id(wx_target) = 0;'
+                on_error:
+                  then:
+                    - logger.log: { level: WARN, tag: weather, format: "second place: Open-Meteo did not answer" }
+      - lambda: |-
+          if (id(wx2_ok)) {
+            id(wx2_fail) = 0;
+            return;
+          }
+          // Same rule as the home weather: keep the last good values, drop them after three misses in a row
+          id(wx2_fail)++;
+          ESP_LOGW("weather", "second place: check failed (%d in a row)", id(wx2_fail));
+          if (id(wx2_fail) >= 3) id(w2_have) = false;
+
+  # "Show second place" switched, or a new second place found. Never touches the home place: no setting_changed,
+  # no place_ok, no radar reset. The old answer is dropped (it may be for another place) and the place is asked in
+  # a weather round at once when the weather is wanted, else in the next round that wants it.
+  - id: place2_changed
+    mode: queued
+    then:
+      - script.execute: sync_settings
+      - lambda: |-
+          id(w2_have) = false;
+          id(w2_sig) = "";
+          id(wx2_fail) = 0;
+          id(wx2_last_try) = 0;
+      # A round that runs now finishes first (it may have read the old state); then one for the new state
+      - script.wait: fetch_weather_if_due
+      - if:
+          condition:
+            lambda: 'return ${place2_on} && ${work_ok} && ${net_up};'
+          then:
+            - script.execute: fetch_weather_if_due
+            - script.wait: fetch_weather_if_due
+      - lambda: |-
+          // Like any setting: when the card comes or goes on screen, redraw at once. Switched on with no place or no
+          // answer yet, nothing on screen changes, so no refresh is spent.
+          if (id(w2_shown) != (id(view) != 0 && ${card2})) id(force_redraw) = true;
+      - script.execute: redraw_if_changed
+
   # Turns one Open-Meteo answer into the weather globals. Any value can be null (MeteoSwiss reaches about
   # 5 days), so every number is checked and a day or hour without data is left out, never shown as 0.
   - id: parse_weather
@@ -3206,7 +3649,7 @@ script:
           };
           std::array<float, 6> now;
           int rain_now = -1;
-          float hi = NAN, lo = NAN;
+          float hi = NAN, lo = NAN, today_c = NAN, today_p = -1;
           std::string rise, set;
           std::vector<std::array<float, 4>> hours, days;
           std::vector<std::string> names;
@@ -3241,6 +3684,8 @@ script:
                         dP = dl["precipitation_probability_max"];
               hi = temp(dMax[0]);
               lo = temp(dMin[0]);
+              today_c = code(dC[0]);
+              today_p = prob(dP[0]);
               rise = hhmm(dl["sunrise"][0]);
               set = hhmm(dl["sunset"][0]);
               // Day 0 is today (shown as high and low); the forecast row starts tomorrow, at most 5 days
@@ -3257,6 +3702,17 @@ script:
             return true;
           });
           if (!ok) return;
+          if (id(wx_target) == 1) {
+            // Second place: only now and today; the home weather globals stay as they are
+            id(w2_now) = {now[0], now[2], now[5]};
+            id(w2_day) = {hi, lo, std::isnan(today_c) ? now[2] : today_c, today_p};
+            id(w2_have) = true;
+            id(wx2_ok) = true;
+            auto r2 = [](float v) { return std::isnan(v) ? std::string("-") : to_string((int) lroundf(v)); };
+            id(w2_sig) = r2(now[0]) + "," + r2(now[2]) + "," + r2(now[5]) + "," + r2(hi) + "," + r2(lo) + "," +
+                         r2(id(w2_day)[2]) + "," + r2(today_p);
+            return;
+          }
           id(w_now) = now;
           id(w_rain_now) = rain_now;
           id(w_hi) = hi;
@@ -3487,6 +3943,8 @@ script:
           if (weather_shown) {
             // wx_foot is no longer drawn (no footer); wx_big and wx_small carry the no-weather state
             sig += "#" + id(place_name_v) + "#" + (id(w_have) ? id(w_sig) : id(wx_big) + "|" + id(wx_small)) + (id(wx_global) ? "g" : "m");
+            // The second place card, only while it is drawn, so with it off the signature is the one-place one
+            if (${card2}) sig += "#2" + id(place2_name_v) + "|" + id(w2_sig);
             if (waking) sig += "|w" + to_string(id(wake_pos));
           }
           // Battery: the low state and the percent in 5 point steps only, so the level never forces extra refreshes
@@ -3520,6 +3978,7 @@ script:
           if (id(wake_shown) && !waking) id(wake_left) = true;
           id(wake_shown) = waking;
           id(fw_page) = fw_now_page;
+          id(w2_shown) = weather_shown && !fw_now_page && ${card2};
           id(eink).update();
 
 interval:
