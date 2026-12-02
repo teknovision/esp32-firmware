@@ -1,13 +1,15 @@
 // Heartbeat monitor for the boards. Three routes, everything else is 404, no CORS headers at all.
 //   POST /hb      a board reports how it is (header X-Board-Key, JSON body, at most 1 KB)
 //   GET  /status  HTML table of the boards (HTTP Basic auth, any user name, password STATUS_PASSWORD)
-//   GET  /where   a board with no place set asks roughly where it is (header X-Board-Key). Answers the town and
-//                 the rough latitude and longitude Cloudflare derives from the caller IP (request.cf), so the board
+//   GET  /where   a board still on its fallback place asks roughly where it is (header X-Board-Key). Answers the
+//                 town and the rough latitude and longitude Cloudflare derives from the caller IP (request.cf), so the board
 //                 has a first guess for weather and planes. Stores nothing (no KV) and logs nothing about the
 //                 caller or the place.
 // Storage: Workers KV, binding HB. "hb:<id>" holds the latest report of one board; the board list is a KV list()
 // of that prefix (no shared index key: KV is eventually consistent, developers.cloudflare.com/kv/concepts/how-kv-works/,
 // so a read-modify-write index could lose a board).
+// Addresses: a report may hold the board's address inside its home network (body field "ip", only a private or
+// link-local IPv4 is kept), so the owner can find the settings page. The caller's public address is never stored.
 // KV free plan: 1,000 writes, 100,000 reads and 1,000 list requests a day (developers.cloudflare.com/kv/platform/
 // limits/ and /kv/platform/pricing/). One board every 30 min is 48 writes a day.
 // Rate Limiting bindings (developers.cloudflare.com/workers/runtime-apis/bindings/rate-limit/): per caller IP on
@@ -33,7 +35,10 @@ const NUMS = {
   rssi: [-127, 0],
   heap: [0, 1e8],
 };
-const FIELDS = new Set(["id", "fw", "reset", ...Object.keys(NUMS)]);
+const FIELDS = new Set(["id", "fw", "reset", "ip", ...Object.keys(NUMS)]);
+// Strict dotted IPv4: four decimal groups 0 to 255, nothing else (no signs, spaces, hex or IPv6)
+const OCTET = "(25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9]?[0-9])";
+const IPV4_RE = new RegExp(`^${OCTET}\\.${OCTET}\\.${OCTET}\\.${OCTET}$`);
 
 export default {
   async fetch(request, env) {
@@ -124,7 +129,8 @@ async function heartbeat(request, env) {
     const listed = await env.HB.list({ prefix: "hb:", limit: MAX_IDS + 1 });
     if (listed.keys.length >= MAX_IDS && !listed.keys.some((k) => k.name === key)) return text(403, "too many boards");
   }
-  // Country only (no IP address): enough to notice a board that moved or a key used from elsewhere
+  // Country only from the request (the caller's public IP address is not stored): enough to notice a board that
+  // moved or a key used from elsewhere. The only address kept is the private one from the body (validate()).
   const country = String(request.headers.get("CF-IPCountry") || "").replace(/[^A-Z0-9]/g, "").slice(0, 2);
   await env.HB.put(key, JSON.stringify({ ...hb, received_at: now, country }));
   return text(204, "");
@@ -144,7 +150,7 @@ async function where(request, env) {
   const city = Array.from(cleaned).slice(0, 40).join("").trim();
   const lat = coord(cf.latitude, 90);
   const lon = coord(cf.longitude, 180);
-  // No usable guess: 204, and the board keeps asking for a place as before
+  // No usable guess: 204, and the board stays on its fallback place and asks again on a later Wi-Fi join
   if (!city || lat === null || lon === null) return text(204, "");
   // Same cleaning as the country in heartbeat(), then only a full two-character code is kept
   let cc = String(cf.country || "").replace(/[^A-Z0-9]/g, "").slice(0, 2);
@@ -204,7 +210,21 @@ function validate(b) {
     if (typeof v !== "number" || !Number.isFinite(v)) return null;
     out[k] = Math.round(Math.min(hi, Math.max(lo, v)));
   }
+  // Optional (older firmware does not send it). A malformed value is a 400; a well-formed public address is
+  // dropped, so only an inside address can ever be stored.
+  out.ip = "";
+  if (b.ip !== undefined) {
+    if (typeof b.ip !== "string" || b.ip.length > 15) return null;
+    const m = IPV4_RE.exec(b.ip);
+    if (!m) return null;
+    if (isPrivateV4(Number(m[1]), Number(m[2]))) out.ip = b.ip;
+  }
   return out;
+}
+
+// 10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16 and link-local 169.254.0.0/16 only
+function isPrivateV4(a, b) {
+  return a === 10 || (a === 172 && b >= 16 && b <= 31) || (a === 192 && b === 168) || (a === 169 && b === 254);
 }
 
 async function status(request, env) {
@@ -236,7 +256,7 @@ async function status(request, env) {
     const age = now - hb.received_at;
     const quiet = age > QUIET_MS;
     rows.push(
-      `<tr${quiet ? ' class="quiet"' : ""}><td>${esc(id)}${quiet ? " <b>quiet</b>" : ""}</td>` +
+      `<tr${quiet ? ' class="quiet"' : ""}><td>${esc(id)}${quiet ? " <b>quiet</b>" : ""}</td><td>${hb.ip ? esc(hb.ip) : "-"}</td>` +
         `<td>${esc(new Date(hb.received_at).toISOString().replace("T", " ").slice(0, 16))} UTC</td><td>${esc(ago(age))}</td>` +
         `<td>${esc(hb.fw)}</td><td>${esc(ago(hb.up_s * 1000))}</td><td>${esc(hb.reset)}</td>` +
         `<td>${hb.wx_fail}</td><td>${hb.pl_fail}</td><td>${hb.batt < 0 ? "-" : hb.batt + " %"}</td>` +
@@ -247,9 +267,9 @@ async function status(request, env) {
     `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width">` +
     `<title>Boards</title><style>body{font:14px system-ui,sans-serif;margin:1em}table{border-collapse:collapse}` +
     `td,th{border:1px solid #ccc;padding:4px 8px;text-align:left}tr.quiet td{background:#fdd}tr.quiet b{color:#b00}</style>` +
-    `</head><body><h1>Boards</h1><table><tr><th>Board</th><th>Last seen</th><th>Age</th><th>Firmware</th><th>Up</th>` +
+    `</head><body><h1>Boards</h1><table><tr><th>Board</th><th>Address</th><th>Last seen</th><th>Age</th><th>Firmware</th><th>Up</th>` +
     `<th>Last reset</th><th>Weather misses</th><th>Plane misses</th><th>Battery</th><th>Wi-Fi</th><th>Free RAM</th>` +
-    `<th>Country</th></tr>${rows.join("") || '<tr><td colspan="12">No board has reported yet</td></tr>'}</table>` +
+    `<th>Country</th></tr>${rows.join("") || '<tr><td colspan="13">No board has reported yet</td></tr>'}</table>` +
     `<p>Quiet = no report for more than 2 hours. Boards report every 30 minutes.</p></body></html>`;
   return new Response(html, {
     status: 200,
