@@ -84,6 +84,11 @@ substitutions:
   # its frame. Empty (the default here: the emulator, other builds) = the welcome screen draws no arrows and lists
   # the keys in their order instead.
   key_x: ""
+  # The RESET pin hole in the same edge (layout spec section 11): one whole number, its position along the panel's
+  # bottom edge at rotation 0, like a key. Empty (the default) or unusable = no RESET pointer, and the welcome screen
+  # is the one without it, dot for dot. A name of its own: it is a different kind of control, and key_x keeps its
+  # rule of exactly three numbers.
+  reset_x: ""
   # "Last plane nearby" (layout spec section 9.1): the planes part would otherwise say "No planes nearby" (no
   # featured plane, plane data present, not checking a wider range) and a snapshot of the last featured plane exists
   # that is at most 12 hours old. 12 hours, because below that a bare clock time cannot be read as the wrong day.
@@ -553,6 +558,22 @@ globals:
         std::sort(o.begin(), o.end());
         if (o[1] - o[0] < 36 || o[2] - o[1] < 36) return std::vector<int>();
         return v;
+      }()
+  # The RESET pin hole position from reset_x, parsed once: one whole number 8..791 and nothing else, else -1 (no
+  # pointer). Whether it is far enough from the keys and its text fits is decided where it is drawn.
+  - id: reset_px
+    type: int
+    initial_value: |-
+      []() -> int {
+        const char *s = "${reset_x}";
+        while (*s == ' ') s++;
+        if (*s == '\0') return -1;
+        char *e = nullptr;
+        const long n = strtol(s, &e, 10);
+        if (e == s) return -1;
+        while (*e == ' ') e++;
+        if (*e != '\0' || n < 8 || n > 791) return -1;
+        return (int) n;
       }()
   - id: wifi_joined_ms      # millis() when the "Wi-Fi joined" screen first showed on the Wi-Fi, 0 = not yet
     type: uint32_t
@@ -1464,6 +1485,22 @@ display:
           else if (d == 2) it.filled_triangle(x - 12, y - 7, x - 12, y + 7, x, y, ink);
           else it.filled_triangle(x + 12, y - 7, x + 12, y + 7, x, y, ink);
         };
+        // The RESET pin hole (layout spec section 11): a rarely used control, so a quieter pointer than the keys'.
+        // Dashed 3 px leader, 5 on and 3 off, and a smaller head, 10 px across and 9 long, tip on the keys' line.
+        static const char *const RLAB = "Reset pin hole";
+        static const char *const RSUB = "restarts, settings stay";
+        auto dash_v = [&](int x, int y0, int y1) {
+          for (int yy = y0; yy <= y1; yy += 8) it.filled_rectangle(x - 1, yy, 3, std::min(5, y1 - yy + 1), ink);
+        };
+        auto dash_h = [&](int x0, int x1, int y) {
+          for (int xx = x0; xx <= x1; xx += 8) it.filled_rectangle(xx, y - 1, std::min(5, x1 - xx + 1), 3, ink);
+        };
+        auto small_head = [&](int x, int y, int d) {
+          if (d == 0) it.filled_triangle(x - 5, y - 9, x + 5, y - 9, x, y, ink);
+          else if (d == 1) it.filled_triangle(x - 5, y + 9, x + 5, y + 9, x, y, ink);
+          else if (d == 2) it.filled_triangle(x - 9, y - 5, x - 9, y + 5, x, y, ink);
+          else it.filled_triangle(x + 9, y - 5, x + 9, y + 5, x, y, ink);
+        };
         // Settings block, 232 px high from y, text column 200..16+w: a 198 px code box at the left edge (its quiet
         // margin reaches the picture's edge), the page explained beside it
         auto settings = [&](int y, int w) {
@@ -1505,8 +1542,20 @@ display:
               const int half = std::max(text_w(LAB[i], id(f_mid)), text_w(SUB[i], id(f_small))) / 2;
               centre[i] = std::max(16 + half, std::min(centre[i], SW - 16 - half));
             }
+            // RESET as seen (same rotation rule as the keys), -1 = not drawn. Drawn only outside the keys' span and
+            // 30 px clear of the nearest key, with its two lines inside the margin on the side away from the keys,
+            // so it never crosses a key's leader or label
+            int rx = -1;
+            if (id(reset_px) >= 0) {
+              rx = up ? SW - 1 - id(reset_px) : id(reset_px);
+              const int tw = std::max(text_w(RLAB, id(f_small_bold)), text_w(RSUB, id(f_small)));
+              const bool clear = rx < xs[order[0]] - 30 || rx > xs[order[2]] + 30;
+              const bool fits = rx > mid ? rx + 14 + tw <= SW - 16 : rx - 14 - tw >= 16;
+              if (!clear || !fits) rx = -1;
+            }
             const int cap_y = up ? 150 : 304, lab_y = up ? 82 : 338, sub_y = up ? 116 : 372;
-            const int elbow = up ? 48 : 432, base = up ? 18 : 461, tip = up ? 6 : 473;
+            // With the RESET pointer the outer elbows move 12 px toward the labels, making room for its note
+            const int elbow = up ? (rx >= 0 ? 60 : 48) : (rx >= 0 ? 420 : 432), base = up ? 18 : 461, tip = up ? 6 : 473;
             if (!up) {
               it.print(16, 14, id(f_big), ink, "Welcome");
               it.print(16, 62, id(f_small), ink, fit(LINE, id(f_small), SW - 32).c_str());
@@ -1533,6 +1582,20 @@ display:
                 vline(c, from, base);
               }
               head(xs[i], tip, up ? 1 : 0);
+            }
+            if (rx >= 0) {
+              // Straight dashed drop between the elbows' run and the edge, text beside it away from the keys
+              if (up) dash_v(rx, 16, 43);
+              else dash_v(rx, 436, 463);
+              small_head(rx, tip, up ? 1 : 0);
+              const int y1 = up ? 8 : 426, y2 = up ? 28 : 446;
+              if (rx > mid) {
+                it.print(rx + 14, y1, id(f_small_bold), ink, RLAB);
+                it.print(rx + 14, y2, id(f_small), ink, RSUB);
+              } else {
+                it.print(rx - 14, y1, id(f_small_bold), ink, TextAlign::TOP_RIGHT, RLAB);
+                it.print(rx - 14, y2, id(f_small), ink, TextAlign::TOP_RIGHT, RSUB);
+              }
             }
           } else {
             // No key positions (a board without this frame): no arrows, the keys named in their order on the board
@@ -1561,14 +1624,48 @@ display:
             const bool right = rot == display::DISPLAY_ROTATION_90_DEGREES;
             int ys[3];
             for (int i = 0; i < 3; i++) ys[i] = right ? SH - 1 - id(key_px)[i] : id(key_px)[i];
-            const int top = *std::min_element(ys, ys + 3) - 16, bottom = *std::max_element(ys, ys + 3) + 18;
-            // The settings block goes into the larger of the two free bands, centred in it
-            const int above = (top - 64) - (y + 8), below = 770 - (bottom + 10);
-            // A frame whose keys leave no room for the caption or the settings block gets the variant without
-            // arrows, never overlapping text
-            if (above < 0 || std::max(above, below) < 218) arrows = false;
+            // RESET row (layout spec section 11), -1 = not drawn: at least 36 px from every key row (one line
+            // each), with its label and sub line inside the margin
+            int ry = -1;
+            if (id(reset_px) >= 0) {
+              ry = right ? SH - 1 - id(reset_px) : id(reset_px);
+              for (int i = 0; i < 3; i++) if (abs(ry - ys[i]) < 36) ry = -1;
+              if (84 + text_w(RLAB, id(f_small_bold)) + 14 + text_w(RSUB, id(f_small)) > W - 16) ry = -1;
+            }
+            int top = 0, bottom = 0, above = 0, below = 0, sy = 0;
+            bool cap_above = true;
+            // Where the caption and the settings block go, for the key rows plus the RESET row when there is one.
+            // Without it this is the layout of section 10 exactly. With it, one added rule: when the larger free
+            // band is shorter than the 232 px block, the caption moves to the other side of the button group and
+            // the block is centred in the band that frees. Returns false when nothing fits.
+            auto layout = [&]() -> bool {
+              top = *std::min_element(ys, ys + 3) - 16;
+              bottom = *std::max_element(ys, ys + 3) + 18;
+              if (ry >= 0) { top = std::min(top, ry - 16); bottom = std::max(bottom, ry + 18); }
+              above = (top - 64) - (y + 8);
+              below = 770 - (bottom + 10);
+              cap_above = true;
+              if (ry < 0) {
+                sy = below >= above ? bottom + 10 + std::max(0, (below - 232) / 2) : y + 8 + std::max(0, (above - 232) / 2);
+                return above >= 0 && std::max(above, below) >= 218;
+              }
+              if (below >= above) {
+                sy = bottom + 10 + std::max(0, (below - 232) / 2);
+                return above >= 0 && below >= 218;
+              }
+              if (above < 232) {
+                cap_above = false;
+                above = top - (y + 8);
+              }
+              sy = y + 8 + std::max(0, (above - 232) / 2);
+              return above >= 218 && (cap_above || bottom + 10 + 52 <= 790);
+            };
+            // A RESET row that leaves no room is dropped; then a frame whose keys leave no room for the caption or
+            // the settings block gets the variant without arrows, never overlapping text
+            if (!layout() && ry >= 0) { ry = -1; layout(); }
+            if (!layout()) arrows = false;
             if (arrows) {
-              int cy = top - 64;
+              int cy = cap_above ? top - 64 : bottom + 10;
               for (auto &l : wrap(CAP, id(f_small), W - 32)) {
                 it.print(right ? W - 16 : 16, cy, id(f_small), ink, right ? TextAlign::TOP_RIGHT : TextAlign::TOP_LEFT, l.c_str());
                 cy += 26;
@@ -1587,7 +1684,20 @@ display:
                   if (i == 0) it.print(84 + lw + 14, yk - 10, id(f_small), ink, SUB[0]);
                 }
               }
-              const int sy = below >= above ? bottom + 10 + std::max(0, (below - 232) / 2) : y + 8 + std::max(0, (above - 232) / 2);
+              if (ry >= 0) {
+                const int lw = text_w(RLAB, id(f_small_bold));
+                if (right) {
+                  it.print(396, ry - 12, id(f_small_bold), ink, TextAlign::TOP_RIGHT, RLAB);
+                  it.print(396 - lw - 14, ry - 12, id(f_small), ink, TextAlign::TOP_RIGHT, RSUB);
+                  dash_h(408, W - 17, ry);
+                  small_head(W - 7, ry, 2);
+                } else {
+                  it.print(84, ry - 12, id(f_small_bold), ink, RLAB);
+                  it.print(84 + lw + 14, ry - 12, id(f_small), ink, RSUB);
+                  dash_h(16, 72, ry);
+                  small_head(6, ry, 3);
+                }
+              }
               settings(sy, W - 32);
             }
           }

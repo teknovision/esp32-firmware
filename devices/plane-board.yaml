@@ -38,6 +38,10 @@ substitutions:
   # of the active area, times 4.9 px per mm (800 px over 163.2 mm) = 420, 465, 513. A different frame only needs
   # different numbers; empty = no arrows.
   key_x: "420, 465, 513"
+  # The RESET pin hole for the welcome screen's fourth pointer (common.yaml, reset_x), the same way: in the model it
+  # is 60.7 mm from the board's USB end in the same edge as the keys, 114.2 mm from the left edge of the active area
+  # on the hanging frame, times 4.9 px per mm = 559.8. Empty = no RESET pointer.
+  reset_x: "560"
   # landscape or portrait: only the first-boot default of the "Screen orientation" setting on the web page,
   # which turns the screen at run time (also upside down)
   orientation: landscape

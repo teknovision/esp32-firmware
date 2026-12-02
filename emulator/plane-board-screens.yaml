@@ -29,6 +29,8 @@ substitutions:
   # The key positions of the owner's frame, as in devices/plane-board.yaml, so the welcome screen draws its arrows;
   # the welcome-no-key-positions scenario clears them at run time to show the variant without arrows
   key_x: "420, 465, 513"
+  # And the RESET pin hole; the welcome-no-reset scenarios clear it at run time
+  reset_x: "560"
   # Calm "No Wi-Fi" screen (setup state 4) is only reachable with this on (gift-style builds; the kit leaves it off)
   nowifi_screen: "true"
   # No Wi-Fi component on the host: "Wi-Fi up" is a run-time flag set per scenario
@@ -127,6 +129,7 @@ script:
           // The welcome screen (setup state 5) in all its variants
           if (sc.rfind("joined", 0) == 0) id(wifi_joined_pending) = true;
           if (sc == "joined-nokeys") id(key_px).clear();
+          if (sc == "joined-noreset" || sc == "joined-noreset-ud") id(reset_px) = -1;
           // Five forecast days: the Global source, whose demo answer has a sixth day
           if (sc == "weather-five") id(set_source).make_call().set_option("Global").perform();
           // Empty sky with a "Last one over" set directly and no last plane: the fallback poster with its slot
