@@ -7,7 +7,11 @@ planes-looking-checking-range|demo|planes|25|re:^0.25.chk|1309000|25|Planes view
 planes-looking-first-check-nowifi-note|demo|nowifi-note|10|re:^0.5...0.0.*nowifi|0|5|Planes view at boot, "Looking for planes, First check on its way", No Wi-Fi note
 planes-over-right-now-nowifi-note|demo|nowifi-note|50|last|0|5|Planes view, OVER THE HOUSE right now, No Wi-Fi note
 planes-no-planes-nearby|demo|planes|12|last|120000|5|Planes view, empty sky, "No planes nearby"
-planes-last-one-over|demo|planes|140|re:^0.5..A333|0|5|Planes view after the demo pass: empty sky with "Last one over" in the bottom slot
+planes-last-one-over|demo|planes-lastover|12|last|120000|5|Planes view, empty sky, no last plane kept, "Last one over" set: the poster with the bottom slot
+planes-last-plane|demo|planes|140|re:^0.5.hSWR123|0|5|Planes view after the demo pass: "Last plane nearby" (logo), the same flight was the last one over
+planes-last-plane-other|nologo|planes-other|140|re:^0.5.hEDW12.*SWR123|0|5|Planes view, "Last plane nearby" without a logo, another flight as the last one over
+planes-last-plane-no-route|demo|planes-noroute|12|last|120000|5|Planes view, "Last plane nearby" for a plane with no airline code: no logo, no route row
+planes-last-plane-expired|demo|planes-expired|12|last|120000|5|Planes view, last plane older than 12 hours: the plain "No planes nearby" poster
 planes-no-logo-airline|nologo|planes|25|last|1309000|25|Planes view, airline without a logo (name as text)
 planes-low-battery-mark|demo|low-battery|12|last|0|5|Planes view with the low battery mark (8 %)
 planes-looking-first-check|nodemo|planes|6|first|0|5|Planes view at boot before any check, no note
@@ -15,11 +19,15 @@ planes-failed-check-note|nodemo|planes|20|last|0|5|Planes view "No plane data" a
 planes-no-plane-data-nowifi|nodemo|planes|75|last|0|5|Planes view "No plane data" after 3 failed checks: "The planes come back with the Wi-Fi", no corner note
 weather|demo|weather|12|last|0||Weather view, rain day
 weather-dry-day|dry|weather|12|last|120000||Weather view, dry day
+weather-five-days|demo|weather-five|12|last|0||Weather view, Global source: five forecast days with the bare rain percent
 weather-nowifi-after-10-min|nodemo|weather|8|last|605000||Weather view, "No Wi-Fi" (uptime over 10 min, so not "Waking up")
 combined-over-the-house|demo|combined|12|last|0|5|Planes and weather view, OVER THE HOUSE block
 combined-featured-plane|demo|combined|25|last|1309000|25|Planes and weather view, featured plane not over the house
 combined-looking-checking-range|demo|combined|25|re:^2.25.chk|1309000|25|Planes and weather view, "Looking for planes out to 25 km"
 combined-no-plane|demo|combined|12|last|120000|5|Planes and weather view, no plane
+combined-last-plane|demo|combined|140|re:^2.5.hSWR123|0|5|Planes and weather view, "Last plane nearby" with logo
+combined-last-plane-no-route|demo|combined-noroute|12|last|120000|5|Planes and weather view, "Last plane nearby" with no route: the type in its place
+combined-last-plane-other|nologo|combined-other|140|re:^2.5.hEDW12.*SWR123|0|5|Planes and weather view, "Last plane nearby" without a logo
 combined-dry-no-plane|dry|combined|12|last|120000|5|Planes and weather view, dry day, no plane
 combined-no-logo-airline|nologo|combined|25|last|1309000|25|Planes and weather view, airline without a logo
 combined-waking-no-plane-data|nodemo|combined|75|last|0|5|Planes and weather view, "Waking up" and "No plane data: No Wi-Fi"

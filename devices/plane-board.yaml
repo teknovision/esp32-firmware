@@ -608,6 +608,7 @@ script:
           if (!id(place_ok)) return;
           id(place_ok) = false;
           id(last_overhead) = "";
+          id(last_flight) = "";   // the "Last plane nearby" picture belongs to the old house too
           id(last_over_flight) = "";
           id(geo_busy) = true;
           id(set_lat).make_call().set_value(${home_lat}f).perform();

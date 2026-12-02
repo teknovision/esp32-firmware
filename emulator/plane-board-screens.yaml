@@ -119,6 +119,30 @@ script:
           const char *r = getenv("PB_RANGE");
           if (r) id(set_range).make_call().set_option(std::string(r) + " km").perform();
           if (sc == "joined") id(wifi_joined_pending) = true;
+          // Five forecast days: the Global source, whose demo answer has a sixth day
+          if (sc == "weather-five") id(set_source).make_call().set_option("Global").perform();
+          // Empty sky with a "Last one over" set directly and no last plane: the fallback poster with its slot
+          if (sc == "planes-lastover") {
+            id(last_overhead) = "SWR123  A333  at 08:10";
+            id(last_over_flight) = "SWR123";
+          }
+          // A last plane with no airline code, so no logo and no route was kept: the route row is left out
+          if (sc == "planes-noroute" || sc == "combined-noroute") {
+            id(last_flight) = "HBFVA";
+            id(last_callsign) = "HBFVA";
+            id(last_type) = "PC12";
+            id(last_route) = "";
+            id(last_seen) = "09:40";
+            id(last_seen_ms) = millis();
+          }
+          // A last plane older than 12 hours (millis() minus a little over 12 h, unsigned): the plain poster
+          if (sc == "planes-expired") {
+            id(last_flight) = "SWR123";
+            id(last_callsign) = "SWR123";
+            id(last_type) = "A333";
+            id(last_seen) = "08:14";
+            id(last_seen_ms) = millis() - 43200001UL;
+          }
           // Second weather place: written the way "Find second place" writes it (a found name and its point, both
           // public city centres), then switched on, so the firmware's own place2_changed and fetch path run. The demo
           // answer is built in (fetch_weather2): Lisbon a clear day, any other name the frost case.
@@ -141,6 +165,20 @@ script:
               c.perform();
             }
           }
+      # "Other" last plane: once the demo plane has passed over the house and left, another flight is set as the last
+      # one over, so the last plane and the last one over differ (an empty sky with both kept)
+      - if:
+          condition:
+            lambda: 'return id(scn) == "planes-other" || id(scn) == "combined-other";'
+          then:
+            - wait_until:
+                condition:
+                  lambda: 'return id(feat_flight).empty() && !id(last_flight).empty();'
+                timeout: 200s
+            - lambda: |-
+                id(last_overhead) = "SWR123  A333  at 08:10";
+                id(last_over_flight) = "SWR123";
+            - script.execute: redraw_if_changed
       - if:
           condition:
             lambda: 'return id(scn) == "updating";'
