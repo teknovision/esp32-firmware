@@ -1,0 +1,6 @@
+# Build products and pictures of the screen emulator (render-all.sh, run.sh)
+.esphome/
+bootclock.dylib
+raw/
+out/
+prefs/

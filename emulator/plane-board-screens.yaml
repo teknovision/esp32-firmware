@@ -1,0 +1,185 @@
+# Plane board screen emulator: the real plane board drawing code (devices/plane-board/common.yaml, included live and
+# unchanged) built for the host platform. The display is ESPHome's host-only "snapshot" display, an in-memory buffer,
+# so no window ever opens. Each time the firmware redraws (last_drawn changes) the buffer is saved as a BMP.
+# Use render-all.sh or run.sh in this folder; see "Screen emulator" in the README.
+#
+# Compile-time: -s name <unique build name> -s demo true|dry|nologo|false
+# Run-time (environment of the compiled program, set by run.sh):
+#   PB_SCREEN   scenario (see scenario_apply below), PB_ORIENT landscape|portrait, PB_RANGE 5|10|15|25 (km)
+#   ESPHOME_SNAPSHOT_DIR  where the BMPs go;  ESPHOME_PREFDIR  a fresh empty folder, so no saved settings leak in
+# No network call is made: demo builds feed made-up planes and weather, and the demo=false build keeps Wi-Fi down.
+
+substitutions:
+  name: pb-shots
+  display_platform: snapshot
+  # 1-bit look: pure black on white (the kit uses COLOR_ON / COLOR_OFF on the e-paper)
+  ink: "Color(0, 0, 0)"
+  paper: "Color(255, 255, 255)"
+  demo: "true"
+  fw_version: "screens"
+  # A well known public place (a city centre, the demo weather shows "Zurich" anyway), marked as a real place so the
+  # common file's fallback place is never written
+  place_name: "Zurich"
+  home_lat: "47.3769"
+  home_lon: "8.5417"
+  place_known: "true"
+  # Redraw on every change so each state gets its own frame (kit: 180 s / 30 s; drawing code is unchanged)
+  min_refresh_s: "1"
+  fast_refresh_s: "1"
+  # Calm "No Wi-Fi" screen (setup state 4) is only reachable with this on (gift-style builds; the kit leaves it off)
+  nowifi_screen: "true"
+  # No Wi-Fi component on the host: "Wi-Fi up" is a run-time flag set per scenario
+  net_up: "(id(sim_net))"
+
+packages:
+  - !include ../devices/plane-board/common.yaml
+
+esphome:
+  name: ${name}
+  includes:
+    - host_shim.h
+  on_loop:
+    - lambda: |-
+        if (id(last_drawn).empty() || id(last_drawn) == id(last_snapped)) return;
+        id(last_snapped) = id(last_drawn);
+        char fn[96];
+        snprintf(fn, sizeof(fn), "f%03d-t%06u.bmp", id(shot_n)++, (unsigned) millis());
+        id(eink).take_snapshot(fn);
+        // frames.txt: picture name and the start of the redraw signature (view|range|chk|flight..., or setup|...,
+        // night, ...), so render-all.sh can pick a frame by what it shows instead of by timing
+        const char *dir = getenv("ESPHOME_SNAPSHOT_DIR");
+        if (dir != nullptr) {
+          std::string sig = id(last_drawn).substr(0, 120);
+          for (auto &c : sig) if ((unsigned char) c < 0x20) c = ' ';
+          FILE *f = fopen((std::string(dir) + "/frames.txt").c_str(), "a");
+          if (f != nullptr) { fprintf(f, "%s\t%s\n", fn, sig.c_str()); fclose(f); }
+        }
+
+host:
+
+logger:
+  level: INFO
+
+time:
+  - platform: host
+    id: sntp_time
+    timezone: Europe/Zurich
+
+display:
+  - id: !extend eink
+    # Physical buffer is always 800 x 480 (the panel); portrait is the firmware's own 90 degree rotation
+    dimensions:
+      width: 800
+      height: 480
+
+globals:
+  # Scenario name from the environment, read when the globals are built (before setup)
+  - id: scn
+    type: std::string
+    initial_value: '[]() { const char *s = getenv("PB_SCREEN"); return std::string(s ? s : "planes"); }()'
+  # Wi-Fi up or not for this scenario (stands in for wifi::global_wifi_component->is_connected())
+  - id: sim_net
+    type: bool
+    initial_value: |-
+      []() {
+        const char *e = getenv("PB_SCREEN");
+        const std::string sc = e ? e : "planes";
+        return !(sc == "nowifi-note" || sc == "waking-weather" || sc == "waking-combined" || sc == "updating-firstboot" ||
+                 sc.rfind("setup-", 0) == 0 || sc == "nowifi-calm" || strcmp("${demo}", "false") == 0);
+      }()
+  - id: last_snapped
+    type: std::string
+  - id: shot_n
+    type: int
+    initial_value: "0"
+
+script:
+  # Applies the scenario once the common on_boot has run (booted), the way a person would on the settings page:
+  # each setting goes through its own entity, so the firmware's own setting_changed and redraw paths run.
+  # (A second esphome: on_boot here would replace the common one: ESPHome does not merge the two.)
+  - id: scenario_apply
+    then:
+      - lambda: |-
+          const char *o = getenv("PB_ORIENT");
+          const std::string sc = id(scn);
+          ESP_LOGI("shots", "scenario %s, orientation %s", sc.c_str(), o ? o : "landscape");
+          id(set_auto).turn_off();
+          if (sc != "night") id(set_night).turn_off();
+          id(set_orient).make_call().set_option((o && std::string(o) == "portrait") ? "Portrait" : "Landscape").perform();
+          int v = 0;
+          if (sc.rfind("weather", 0) == 0 || sc == "waking-weather") v = 1;
+          if (sc.rfind("combined", 0) == 0 || sc == "waking-combined" || sc == "updating-firstboot") v = 2;
+          id(set_view).make_call().set_index(v).perform();
+          const char *r = getenv("PB_RANGE");
+          if (r) id(set_range).make_call().set_option(std::string(r) + " km").perform();
+          if (sc == "joined") id(wifi_joined_pending) = true;
+          if (sc == "updating-firstboot") id(fw_new) = true;
+          if (sc == "night") {
+            id(set_night).turn_on();
+            auto now = id(sntp_time).now();
+            // Default window is 23:00 to 05:00 (wake 05:00 kept); outside it, the night starts one minute ago
+            if (now.is_valid() && !(now.hour >= 23 || now.hour < 5)) {
+              int m = (now.hour * 60 + now.minute + 1439) % 1440;
+              auto c = id(set_sleep).make_call();
+              c.set_time(m / 60, m % 60, 0);
+              c.perform();
+            }
+          }
+      - if:
+          condition:
+            lambda: 'return id(scn) == "updating";'
+          then:
+            # What the kit's ota on_begin does right before a firmware download
+            - delay: 3s
+            - lambda: 'id(ota_busy) = true;'
+            - script.execute: redraw_if_changed
+      - if:
+          condition:
+            lambda: 'return id(scn) == "wifi-reset";'
+          then:
+            - delay: 3s
+            - script.execute: wifi_reset_show
+      - if:
+          condition:
+            lambda: 'return id(scn) == "zoom-out";'
+          then:
+            # Zoom out once the first plane list is in: the radar redraws at once with the wider range while the
+            # list still covers the smaller one
+            - delay: 5s
+            - select.next: { id: set_range, cycle: false }
+
+interval:
+  - interval: 100ms
+    then:
+      - lambda: |-
+          static bool done = false;
+          if (done || !id(booted)) return;
+          done = true;
+          id(scenario_apply).execute();
+  # Network state for the setup screens, like the kit's 2 s interval, from the scenario instead of the Wi-Fi chip
+  - interval: 2s
+    then:
+      - lambda: |-
+          if (id(scn) == "nowifi-calm") id(wifi_lost_ms) = std::max<uint32_t>(millis() - 600001UL, 1);
+      - script.execute:
+          id: setup_update
+          wifi_ok: !lambda 'return id(sim_net);'
+          ap_on: !lambda 'return id(scn) == "setup-first" || id(scn) == "setup-moved";'
+          saved: !lambda 'return id(scn) != "setup-first";'
+          ssid: "plane-board-setup"
+          # The kit's hotspot is open (no password), so the code is a nopass one
+          pw: ""
+          ip: "192.168.1.57"
+          # The kit always passes false since the fallback place; only this scenario still draws the place screen
+          # The kit always passes false since the fallback place; only the "place" scenario still draws that screen
+          no_place: !lambda 'return id(scn) == "place";'
+  # Battery reading for the battery scenarios, through the firmware's battery_update
+  - interval: 3s
+    then:
+      - if:
+          condition:
+            lambda: 'return id(scn) == "low-battery" || id(scn) == "battery-empty";'
+          then:
+            - script.execute:
+                id: battery_update
+                pct: !lambda 'return id(scn) == "low-battery" ? 8.0f : 2.0f;'

@@ -1,0 +1,37 @@
+# The standard set, one line per screen, rendered in landscape and portrait by render-all.sh.
+# out name | build | scenario | seconds | frame (first, last, or re:<regex> = first frame whose redraw signature
+# in frames.txt matches; write "." for a "|" in the regex) | PB_T0 ms | range km | what it shows
+planes-over-the-house|demo|planes|12|last|0|5|Planes view, featured plane with the OVER THE HOUSE banner, second plane on the radar
+planes-featured-two-planes|demo|planes|25|last|1309000|25|Planes view, featured plane not over the house, two planes in the air
+planes-looking-checking-range|demo|planes|25|re:^0.25.chk|1309000|25|Planes view, "Looking for planes, Checking out to 25 km" after a range change
+planes-looking-first-check-nowifi-note|demo|nowifi-note|10|first|0|5|Planes view at boot, "Looking for planes, First check on its way", No Wi-Fi note
+planes-over-right-now-nowifi-note|demo|nowifi-note|50|last|0|5|Planes view, OVER THE HOUSE right now, No Wi-Fi note
+planes-no-planes-nearby|demo|planes|12|last|120000|5|Planes view, empty sky, "No planes nearby"
+planes-no-logo-airline|nologo|planes|25|last|1309000|25|Planes view, airline without a logo (name as text)
+planes-low-battery-mark|demo|low-battery|12|last|0|5|Planes view with the low battery mark (8 %)
+planes-looking-first-check|nodemo|planes|6|first|0|5|Planes view at boot before any check, no note
+planes-failed-check-note|nodemo|planes|20|last|0|5|Planes view "No plane data" after 1 failed check, note "No Wi-Fi, showing data from before"
+planes-no-plane-data-nowifi|nodemo|planes|75|last|0|5|Planes view "No plane data" after 3 failed checks, note "No Wi-Fi, no plane data"
+weather|demo|weather|12|last|0||Weather view, rain day
+weather-dry-day|dry|weather|12|last|120000||Weather view, dry day
+weather-nowifi-after-10-min|nodemo|weather|8|last|605000||Weather view, "No Wi-Fi" (uptime over 10 min, so not "Waking up")
+combined-over-the-house|demo|combined|12|last|0|5|Planes and weather view, OVER THE HOUSE block
+combined-featured-plane|demo|combined|25|last|1309000|25|Planes and weather view, featured plane not over the house
+combined-looking-checking-range|demo|combined|25|re:^2.25.chk|1309000|25|Planes and weather view, "Looking for planes out to 25 km"
+combined-no-plane|demo|combined|12|last|120000|5|Planes and weather view, no plane
+combined-dry-no-plane|dry|combined|12|last|120000|5|Planes and weather view, dry day, no plane
+combined-no-logo-airline|nologo|combined|25|last|1309000|25|Planes and weather view, airline without a logo
+combined-waking-no-plane-data|nodemo|combined|75|last|0|5|Planes and weather view, "Waking up" and "No plane data: No Wi-Fi"
+combined-nowifi-after-10-min|nodemo|combined|8|last|605000|5|Planes and weather view, "No Wi-Fi" weather (uptime over 10 min)
+setup-wifi-first|demo|setup-first|10|last|0||Wi-Fi setup screen, first setup wording
+setup-wifi-moved-house|demo|setup-moved|10|last|0||Wi-Fi setup screen, "Moved house or new router?" wording
+setup-choose-place|demo|place|10|last|0||Choose your place screen (no longer chosen by the kit since the fallback place)
+setup-wifi-joined|demo|joined|10|last|0||Wi-Fi joined screen
+nowifi-calm-screen|demo|nowifi-calm|10|last|0||Calm "No Wi-Fi" screen (only with nowifi_screen true; the kit leaves it false)
+night-sleeping|demo|night|12|last|0||Night screen, "Sleeping until 05:00"
+battery-empty|demo|battery-empty|12|last|0||Battery empty screen
+wifi-forgotten|demo|wifi-reset|15|last|0||"Wi-Fi forgotten" note after KEY1 held 10 s
+updating-download|demo|updating|15|last|0||"Updating" page during a firmware download
+updating-first-start|demo|updating-firstboot|40|last|0||"Updating" page on the first start after an update (plane circling, last step)
+waking-up-weather|demo|waking-weather|40|last|0||"Waking up" in the weather view (plane circling, last step)
+waking-up-combined|demo|waking-combined|40|last|0||"Waking up" in the planes and weather view

@@ -159,6 +159,22 @@ Credits and licences of the images in `devices/plane-board/`:
 - `plane-silhouettes/`: top-down plane shapes made from the tar1090 markers by wiedehopf (github.com/wiedehopf/tar1090, `html/markers.js`), GPL v2 or later. Some shapes in that file carry their own CC BY 4.0 credit.
 - `weather-icons/`: drawn for this board (`make-weather-icons.py` in the home-sensors project).
 
+## Screen emulator (plane board)
+
+`emulator/` renders every screen the plane board can show as PNG pictures, for judging the layout without the kit. It is a host build (ESPHome `host` platform) of the real drawing code: `emulator/plane-board-screens.yaml` includes `devices/plane-board/common.yaml` live and unchanged, so it always draws the current code. The display is ESPHome's host-only `snapshot` display, which draws into memory, so no window opens. Each redraw is saved as a picture. It runs on macOS only (it uses `DYLD_INSERT_LIBRARIES` and `sips`) and needs ESPHome 2026.9.1 or later with the `snapshot` component, plus a C compiler.
+
+Render the standard set (34 screens, landscape and portrait, about 68 pictures in `emulator/out/`, a few minutes):
+
+    ESPHOME=/Users/philippecoley/Development/REACTOR-Development/Personal/home-sensors/esphome/.venv/bin/esphome emulator/render-all.sh
+
+`ESPHOME` is the esphome command to use; without it the script takes `esphome` from PATH. The list of screens, with what each shows, is `emulator/scenarios.txt`. One screen, after a full run has built the programs: `PB_T0=0 emulator/run.sh pb-shots-demo planes landscape 12 planes-over 5` keeps every redraw in `emulator/raw/pb-shots-demo/planes-over-landscape/`. Build products, frames and pictures are git-ignored.
+
+What it covers: the planes, weather and planes and weather views in both orientations, with and without a plane, over the house, empty sky, no plane data, a dry day and an airline without a logo; the Wi-Fi setup screen (first setup and moved house wording), Choose your place, Wi-Fi joined, the calm No Wi-Fi screen, the small trouble notes, low battery, battery empty, night, Wi-Fi forgotten, Updating and Waking up. The planes and weather come from the demo data in `common.yaml` (`demo` substitution); the place is Zurich, not the fallback place. Settings are changed after boot through their own entities, the way the web page does, so the firmware's own code paths run. A small library makes the emulated `millis()` start at 0 like the chip, or at `PB_T0`, which picks where the demo planes are and lets "10 minutes after boot" states render at once.
+
+What it does not cover: the host build has no Wi-Fi part, so the setup hotspot, the place reset on a new Wi-Fi name, the place guess, the heartbeat, real plane, route and weather fetches (and their failure texts while the Wi-Fi is up, such as "Weather is on a coffee break"), deep sleep and flash storage are not emulated. Wi-Fi up or down is a flag per screen. The keys and the battery reading of `devices/plane-board.yaml` are not included; the battery level is fed straight into `battery_update`. The calm No Wi-Fi screen needs `nowifi_screen: "true"`, which the kit build does not set.
+
+ESPHome behaviour found while building it: a second `esphome: on_boot` in a config that includes `common.yaml` as a package replaces the common file's `on_boot` instead of adding to it, so the board never counts as booted. The emulator therefore applies its settings from a one-shot interval once `booted` is true, the same reason `devices/plane-board.yaml` has no `on_boot`.
+
 ## Remote monitoring (plane board)
 
 The plane board sends a short heartbeat to a Cloudflare Worker (`monitor/`), so a board that went quiet shows up without walking to the wall.
