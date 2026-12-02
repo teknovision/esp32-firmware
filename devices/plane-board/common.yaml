@@ -2704,8 +2704,7 @@ display:
             it.print(708, 414, id(f_small), ink, TextAlign::TOP_CENTER, fit(rain_word(id(w2_day)[3], id(w2_day)[2]), id(f_small), 152).c_str());
           }
         } else {
-          // The place name centred above the picture, like the rest of this page (layout spec 6)
-          it.print(400, 18, id(f_mid), ink, TextAlign::TOP_CENTER, fit(place, id(f_mid), 768).c_str());
+          // No place name on the pages without weather (owner, 2 Dec 2026: not needed there)
           no_weather(400, 44, 446, 112, 112, "");
         }
         trouble_note(false, wifi_hl_weather);
@@ -2770,8 +2769,8 @@ display:
             it.print(464, 747, id(f_small), ink, TextAlign::TOP_RIGHT, rain_word(id(w2_day)[3], id(w2_day)[2]).c_str());
           }
         } else {
-          // The place name centred 52 px above the picture, so it belongs to the block (layout spec 6)
-          no_weather(240, 44, 770, 112, 112, place);
+          // No place name on the pages without weather (owner, 2 Dec 2026: not needed there)
+          no_weather(240, 44, 770, 112, 112, "");
         }
         trouble_note(false, wifi_hl_weather);
       } else if (!portrait) {
