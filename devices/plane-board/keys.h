@@ -17,6 +17,8 @@ static volatile uint32_t last_edge_us[3] = {0, 0, 0};
 // Set at the end of setup(). Before that the pins are not configured and read low, which once looked like three
 // presses at boot and drew the screen before it existed (StoreProhibited crash, OTA rollback, 2026-11-30).
 static bool ready = false;
+// A key was down when setup() ran: read by the kit file for the night sleep maintenance hold
+static bool held_at_setup = false;
 static bool stable_low[3] = {false, false, false};
 static uint32_t seen_falls[3] = {0, 0, 0};
 // Long hold of KEY1 (Wi-Fi reset): when the settled key went down, and whether this hold already fired
@@ -48,6 +50,8 @@ inline void setup() {
     stable_low[i] = gpio_get_level(PINS[i]) == 0;
     seen_falls[i] = falls[i];
   }
+  // Read by the kit file for the maintenance hold: a key held at start keeps the board out of night deep sleep
+  held_at_setup = stable_low[0] || stable_low[1] || stable_low[2];
   // A KEY1 held (or stuck) at power-up must not count as a 10 s hold: that would forget the Wi-Fi about 10 s after
   // every boot, a reboot loop. A Wi-Fi reset needs a fresh press after boot.
   hold_fired = stable_low[0];

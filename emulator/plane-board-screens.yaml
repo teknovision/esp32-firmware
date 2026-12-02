@@ -103,6 +103,8 @@ script:
           const char *o = getenv("PB_ORIENT");
           const std::string sc = id(scn);
           ESP_LOGI("shots", "scenario %s, orientation %s", sc.c_str(), o ? o : "landscape");
+          // "Plane checks" at 30 s (live): the scenario timings and the fast mode frames were made for 30 s checks
+          id(set_plane_every).make_call().set_index(0).perform();
           id(set_auto).turn_off();
           if (sc != "night") id(set_night).turn_off();
           id(set_orient).make_call().set_option((o && std::string(o) == "portrait") ? "Portrait" : "Landscape").perform();

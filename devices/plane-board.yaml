@@ -42,7 +42,8 @@ substitutions:
   # A quiet moment for a request to our Worker (C++ expression, used by the wait and again right before the
   # request, because a wait_until that times out still goes on to the next action, core/base_automation.h:535-549
   # in 2026.9.1): booted, Wi-Fi up, no plane, weather, route, place or setting script running, and 3 to 18 s after
-  # a plane check (the next 30 s check is then at least 12 s away) or 45 s or more since one (plane checks not
+  # a plane check (the next check, 30 s or more apart, is then at least 12 s away) or 45 s or more since one (between
+  # slower plane checks, where a request only delays the next check by its own 10 s at most, or plane checks not
   # running: night, setup, empty battery).
   quiet_ok: >-
     (id(booted) && wifi::global_wifi_component->is_connected() &&
@@ -53,6 +54,67 @@ substitutions:
   # When a heartbeat may run: a quiet moment and no place guess waiting or asking. The heartbeat gives way to the
   # guess, never the other way round: guess_place waits on quiet_ok only, so neither can wait on the other.
   hb_window_ok: "(${quiet_ok} && !id(guess_place).is_running())"
+  # Night deep sleep may start: every rule that keeps a sleeping board safe and reachable (README, "Night sleep").
+  # Both switches on, not a demo build, the night screen really on the panel, a valid clock, no update installing,
+  # no setup hotspot or setup screen and a Wi-Fi saved, no Wi-Fi reset, no key held now or at start, battery not
+  # empty, no plane fetch, setting change or place work running. Tested every 5 s and again right before sleeping.
+  # The clock must be inside the night window right now: night_active is only refreshed every 30 s by night_check,
+  # so it alone could still say "night" in the first seconds after "Wake at".
+  # Update check: after any start that was not a deep-sleep wake (wake_kind 0 or 3) the board stays awake 5 minutes
+  # and until the firmware check of that start has finished, so a new firmware or a crash always leaves time to reach
+  # the board. After a deep-sleep wake (timer or key, wake_kind 1 or 2) it waits for that check too, but at most
+  # 120 s from the start, so a wake with no Wi-Fi does not stay up all night; every wake therefore looks for new
+  # firmware when the Wi-Fi joins in time, and a faulty release can always be replaced. The update entity starts
+  # UNKNOWN on every start (update_entity.h:53) and leaves it only when a check ends (http_request_update.cpp:200-240).
+  # A "check now" from the monitor (check_asked_ms, heartbeat below) holds the sleep for 120 s, so a check asked for
+  # by the pre-sleep report runs, and an update it finds installs (INSTALLING) before any sleep.
+  night_sleep_ok: >-
+    (id(booted) && id(set_night_sleep).state && id(set_night).state && strcmp("${demo}", "false") == 0 &&
+    id(night_active) && id(night_drawn) && id(last_drawn) == "night" && id(sntp_time).now().is_valid() &&
+    ${night_in_window}(id(sntp_time).now()) &&
+    (id(check_asked_ms) == 0 || millis() - id(check_asked_ms) >= 120000UL) &&
+    !id(ota_busy) && id(firmware_update).state != update::UPDATE_STATE_INSTALLING &&
+    id(setup_state) < 2 && !id(wifi_joined_pending) && wifi::global_wifi_component->has_sta() &&
+    !wifi::global_wifi_component->is_ap_active() &&
+    !id(wifi_reset).is_running() && !id(wifi_reset_note) && !id(no_sleep_boot) &&
+    gpio_get_level(GPIO_NUM_2) == 1 && gpio_get_level(GPIO_NUM_3) == 1 && gpio_get_level(GPIO_NUM_5) == 1 &&
+    id(batt_state) != 2 &&
+    !id(fetch).is_running() && !id(setting_changed).is_running() && !id(geocode).is_running() &&
+    !id(guess_place).is_running() && !id(place_forget).is_running() &&
+    ((id(wake_kind) == 1 || id(wake_kind) == 2) ?
+    (id(firmware_update).state != update::UPDATE_STATE_UNKNOWN || id(firmware_update).status_has_error() ||
+    millis() >= 120000UL) :
+    (millis() >= 300000UL &&
+    (id(firmware_update).state != update::UPDATE_STATE_UNKNOWN || id(firmware_update).status_has_error()))))
+  # Milliseconds from now to the next "Wake at", 0 = no sleep. ESPHome's own zone rules (DST safe), never libc
+  # localtime: ESPHome does not set TZ on the ESP32. The target is today's "Wake at" if it is still ahead, else
+  # tomorrow's. Tomorrow's date comes from today's local noon plus 24 h, which lands on tomorrow's date on every
+  # day, also on the two daylight saving days (now plus 24 h late in the evening before the spring change would
+  # land on the day after tomorrow). Anything longer than the night window (sleep to wake, minutes modulo a day) plus
+  # one hour is a wrong result and gives 0, so an error can only mean no sleep, never a long one. No valid clock,
+  # equal sleep and wake times or a bad time (-1 from recalc_timestamp_local) give 0 too.
+  night_sleep_ms: >-
+    ([]() -> uint32_t {
+    const ESPTime now = id(sntp_time).now();
+    if (!now.is_valid()) return 0;
+    const int win_min = ((id(set_wake).hour * 60 + id(set_wake).minute - id(set_sleep).hour * 60 - id(set_sleep).minute) % 1440 + 1440) % 1440;
+    if (win_min == 0) return 0;
+    auto wake_on = [](const ESPTime &day) -> time_t {
+    ESPTime t = day;
+    t.hour = id(set_wake).hour; t.minute = id(set_wake).minute; t.second = 0;
+    t.recalc_timestamp_local();
+    return t.timestamp; };
+    time_t w = wake_on(now);
+    if (w != -1 && w <= now.timestamp) {
+    ESPTime noon = now;
+    noon.hour = 12; noon.minute = 0; noon.second = 0;
+    noon.recalc_timestamp_local();
+    if (noon.timestamp == -1) return 0;
+    w = wake_on(ESPTime::from_epoch_local(noon.timestamp + 86400)); }
+    if (w == -1) return 0;
+    const int64_t s = (int64_t) w - (int64_t) now.timestamp;
+    if (s <= 0 || s > (int64_t) win_min * 60 + 3600) return 0;
+    return (uint32_t) (s * 1000); })()
 
 packages:
   pull_update: !include ../packages/pull-update.yaml
@@ -128,6 +190,23 @@ time:
   - platform: sntp
     id: sntp_time
     timezone: Europe/Zurich
+
+# Night deep sleep (owner decision 2 Dec 2026). No run_duration and no sleep_duration on purpose: the component then
+# never sleeps by itself (deep_sleep_component.cpp:13-27 in 2026.9.1); only night_sleep_go enters it, after
+# night_sleep_ok. deep_sleep.prevent would not help: the manual enter ignores it (deep_sleep_component.cpp:46-50).
+# Any of the three keys wakes the board (ext1, any low; deep_sleep/__init__.py:183-199). The kit pulls each key up
+# with its own 10 kOhm resistor (kit schematic page 5, R36 to R38), so no internal pull-up has to stay on in sleep
+# (ESPHome sets none for ext1: deep_sleep_esp32.cpp:164-168).
+deep_sleep:
+  id: night_sleep
+  esp32_ext1_wakeup:
+    mode: ANY_LOW
+    pins: [GPIO2, GPIO3, GPIO5]
+  # Runs before the common on_boot (setup priority 700, deep_sleep_component.h:82-100), which reads wake_kind. Not
+  # run at all on a start that was not a deep-sleep wake (cause NONE), so wake_kind stays 0 there.
+  on_wake:
+    - lambda: |-
+        id(wake_kind) = cause == deep_sleep::WAKEUP_CAUSE_TIMER ? 1 : cause == deep_sleep::WAKEUP_CAUSE_GPIO ? 2 : 3;
 
 spi:
   clk_pin: GPIO7
@@ -209,6 +288,21 @@ globals:
   - id: wifi_name_new       # digest of the newly joined Wi-Fi name, stored by place_forget once the place is reset
     type: uint32_t
     initial_value: "0"
+  - id: no_sleep_boot       # maintenance hold: a key was held when the board started, so no deep sleep until the next start
+    type: bool
+    initial_value: "false"
+  - id: sleep_report_s      # seconds the board is about to sleep, sent once in the heartbeat right before it; 0 = normal
+    type: uint32_t
+    initial_value: "0"
+  - id: hb_sent_ms          # millis() when the last heartbeat went out, 0 = none (the Worker keeps one a minute per board)
+    type: uint32_t
+    initial_value: "0"
+  - id: check_asked_ms      # millis() when the monitor last answered a heartbeat with "check now", 0 = never this start
+    type: uint32_t
+    initial_value: "0"
+  - id: sleep_go_ready      # night_sleep_go: the re-test before the sleep report passed (or there is no Wi-Fi for one)
+    type: bool
+    initial_value: "false"
 
 script:
   # Wi-Fi reset (KEY1 held 10 s): show the note, let the e-paper finish, forget only the saved Wi-Fi, restart.
@@ -248,7 +342,10 @@ script:
   # in a row, battery, Wi-Fi signal, free RAM and the board's address inside its home network ("ip", owner decision
   # 2 Dec 2026, so the owner can find the settings page on the status page; the Worker keeps only private and
   # link-local addresses). No place, no coordinates, no Wi-Fi name, no public internet address (the place guess
-  # below is its own request). Every 30 min and 60 s after the first Wi-Fi connect. The request blocks the main loop for up
+  # below is its own request). The report sent right before a night deep sleep also says for how many seconds it
+  # sleeps ("sleep_s", night_sleep_go), so the status page shows "asleep" instead of "quiet".
+  # Every 30 min and 60 s after the first Wi-Fi connect (not on a deep-sleep wake inside the night window, see the
+  # 2 s interval). The request blocks the main loop for up
   # to the 10 s http timeout, so it waits up to 60 s for hb_window_ok (right after a plane check, or a quiet board,
   # nothing else running, no place guess). The same test runs again right before the request, so a wait that timed
   # out skips this round.
@@ -275,6 +372,8 @@ script:
                 ESP_LOGD("heartbeat", "no quiet moment within 60 s, skipped this round");
                 return false;
               }
+              // night_sleep_go reads it, so the sleep report is not sent inside the Worker's one-a-minute limit
+              id(hb_sent_ms) = std::max<uint32_t>(millis(), 1);
               return true;
           then:
             - http_request.post:
@@ -316,26 +415,61 @@ script:
                     if (m < 0 || m >= (int) sizeof(ipf)) ipf[0] = '\0';
                     break;
                   }
+                  // Seconds it is about to deep sleep, only in the report sent right before (night_sleep_go). The
+                  // Worker must accept "sleep_s" first (deploy it before this firmware): an older one answers 400.
+                  // The body is built now, up to 70 s after night_sleep_go decided to report: a key press or a
+                  // setting change in between cancels the sleep, so then a normal report goes out (no "sleep_s") and
+                  // night_sleep_go does not sleep this round (sleep_go_ready false).
+                  char sleepf[20] = "";   // ,"sleep_s":86400 is 16 characters
+                  if (id(sleep_report_s) > 0) {
+                    if (${night_sleep_ok}) {
+                      snprintf(sleepf, sizeof(sleepf), ",\"sleep_s\":%u", (unsigned) std::min<uint32_t>(id(sleep_report_s), 86400));
+                    } else {
+                      id(sleep_go_ready) = false;
+                      ESP_LOGI("night", "sleep cancelled while the report waited: normal report, no sleep this round");
+                    }
+                  }
                   // Sized from the format itself plus the widest each value can print: 3 x %02x of a byte 6,
-                  // %llu 20, the reset reason 9 (DEEPSLEEP), 4 x %d 11 each, %u 10, the address part 23. So the text
-                  // always fits; if it ever did not, "{}" goes out (the Worker answers 400) rather than cut-off JSON.
+                  // %llu 20, the reset reason 9 (DEEPSLEEP), 4 x %d 11 each, %u 10, the address part 23, the sleep
+                  // part 19. So the text always fits; if it ever did not, "{}" goes out (the Worker answers 400)
+                  // rather than cut-off JSON.
                   static const char fmt[] =
                       "{\"id\":\"${name}-%02x%02x%02x\",\"fw\":\"${fw_version}\",\"up_s\":%llu,\"reset\":\"%s\","
-                      "\"wx_fail\":%d,\"pl_fail\":%d,\"batt\":%d,\"rssi\":%d,\"heap\":%u%s}";
-                  char body[sizeof(fmt) + 6 + 20 + 9 + 4 * 11 + 10 + sizeof(ipf)];
+                      "\"wx_fail\":%d,\"pl_fail\":%d,\"batt\":%d,\"rssi\":%d,\"heap\":%u%s%s}";
+                  char body[sizeof(fmt) + 6 + 20 + 9 + 4 * 11 + 10 + sizeof(ipf) + sizeof(sleepf)];
                   const int n = snprintf(body, sizeof(body), fmt,
                            mac[3], mac[4], mac[5], (unsigned long long) (esp_timer_get_time() / 1000000), rr,
                            id(wx_fail), id(fail_count), std::isnan(b) ? -1 : (int) lroundf(b),
                            (int) wifi::global_wifi_component->wifi_rssi(),
-                           (unsigned) heap_caps_get_free_size(MALLOC_CAP_INTERNAL), ipf);
+                           (unsigned) heap_caps_get_free_size(MALLOC_CAP_INTERNAL), ipf, sleepf);
                   if (n < 0 || n >= (int) sizeof(body)) {
                     ESP_LOGW("heartbeat", "report text did not fit, sent an empty one");
                     return std::string("{}");
                   }
                   return std::string(body, n);
+                # The monitor answers 200 {"check":1} when the owner pressed "Update now" on its status page, else
+                # 204 or 202 with no body to read. 64 B is plenty and keeps a wrong answer small.
+                capture_response: true
+                max_response_buffer_size: 64B
                 on_response:
                   then:
                     - lambda: 'ESP_LOGI("heartbeat", "sent, monitor answered %d", response->status_code);'
+                    # "Update now": the same firmware check as the "Check for update" button and update_check_soon.
+                    # It only makes the board look; "Auto update" still decides whether it installs, and the board
+                    # still only installs a signed, newer release. Not in a demo build, and not while an install
+                    # runs (a check already running is ignored by update() itself, http_request_update.cpp:76-79).
+                    # check_asked_ms holds the night sleep for 120 s, so this also works on the pre-sleep report.
+                    - if:
+                        condition:
+                          lambda: |-
+                            if (response->status_code != 200 || body != "{\"check\":1}") return false;
+                            if (strcmp("${demo}", "false") != 0) return false;
+                            if (id(ota_busy) || id(firmware_update).state == update::UPDATE_STATE_INSTALLING) return false;
+                            ESP_LOGI("heartbeat", "the monitor asked for a firmware check now (Update now)");
+                            id(check_asked_ms) = std::max<uint32_t>(millis(), 1);
+                            return true;
+                        then:
+                          - update.check: firmware_update
                 on_error:
                   then:
                     - logger.log: { level: WARN, tag: heartbeat, format: "no answer from the monitor" }
@@ -477,13 +611,77 @@ script:
           // A failed write would reset the place again at every connect, so say so in the log
           const bool saved = name_pref.save(&d);
           if (!global_preferences->sync() || !saved) ESP_LOGW("place", "Wi-Fi name digest not saved");
+  # Night deep sleep: one report to the monitor when Wi-Fi is up, then sleep until "Wake at". night_sleep_ok is tested
+  # again after the report, because a key, a setting or an update may have come in while it waited.
+  # deep_sleep.enter appears only here, right after that test.
+  # The report is only sent after the same test (and at least 5 minutes to "Wake at") passed again after the wait,
+  # so a report saying "asleep" is not sent when no sleep follows. If the final test fails after the report anyway
+  # (a key pressed during the request), it is logged; the status page then shows "asleep until" for an awake board
+  # until its next stored report clears it (the 30 min report, or the next sleep report).
+  - id: night_sleep_go
+    mode: single
+    then:
+      - lambda: 'id(sleep_go_ready) = false;'
+      - if:
+          condition:
+            lambda: 'return wifi::global_wifi_component->is_connected();'
+          then:
+            # The Worker stores one report a minute per board (BOARD_LIMIT): wait until 65 s after the last one, so
+            # the sleep report is not dropped right after the 30 min report
+            - wait_until:
+                condition:
+                  lambda: 'return id(hb_sent_ms) == 0 || millis() - id(hb_sent_ms) >= 65000UL;'
+                timeout: 70s
+            - if:
+                condition:
+                  lambda: 'return ${night_sleep_ok} && ${night_sleep_ms} >= 300000UL;'
+                then:
+                  - lambda: |-
+                      id(sleep_report_s) = ${night_sleep_ms} / 1000;
+                      id(sleep_go_ready) = true;
+                  - script.execute: heartbeat
+                  - script.wait: heartbeat
+                  - lambda: 'id(sleep_report_s) = 0;'
+                else:
+                  - logger.log: { level: INFO, tag: night, format: "something changed while waiting: no sleep report, no sleep this round" }
+          else:
+            # No Wi-Fi, so no report can go out; the final test below still decides
+            - lambda: 'id(sleep_go_ready) = true;'
+      - if:
+          condition:
+            # Less than 2 min to "Wake at": no sleep, the board just stays awake until morning
+            lambda: 'return id(sleep_go_ready) && ${night_sleep_ok} && ${night_sleep_ms} >= 120000UL;'
+          then:
+            - lambda: |-
+                const uint32_t ms = ${night_sleep_ms};
+                ESP_LOGI("night", "deep sleep for %u min, until %02d:%02d", (unsigned) (ms / 60000),
+                         id(set_wake).hour, id(set_wake).minute);
+                // The shutdown hooks sync too (syncer.h:16); this makes sure a setting changed a moment ago is kept
+                global_preferences->sync();
+            - deep_sleep.enter:
+                id: night_sleep
+                sleep_duration: !lambda 'return ${night_sleep_ms};'
+          else:
+            - lambda: |-
+                if (id(sleep_go_ready) && wifi::global_wifi_component->is_connected())
+                  ESP_LOGW("night", "sleep report sent, but no deep sleep followed (something changed); the next report corrects the status page");
 
 interval:
   - interval: 20ms
     then:
       - lambda: |-
           static bool keys_set = false;
-          if (!keys_set) { plane_keys::setup(); keys_set = true; }
+          if (!keys_set) {
+            plane_keys::setup();
+            keys_set = true;
+            // Maintenance hold: a key held while the board starts from power, RESET, an update or a crash keeps it
+            // out of deep sleep until the next start, so a board that sleeps at night can always be reached and
+            // flashed. Not out of deep sleep: there the key is the one that woke it.
+            if (plane_keys::held_at_setup && id(wake_kind) == 0) {
+              id(no_sleep_boot) = true;
+              ESP_LOGW("night", "a key was held at start: no deep sleep until the next restart");
+            }
+          }
           uint8_t p = plane_keys::tick();
           if (!id(booted)) return;   // nothing may draw before the common on_boot (-100) has run
           // "Wi-Fi joined" screen: a press of any key only ends it. The 10 s KEY1 hold (bit 3) still resets Wi-Fi.
@@ -512,8 +710,19 @@ interval:
             // (http_request_update.cpp:76-79)
             const bool due = ever_up ? (down_ms != 0 && millis() - down_ms >= 600000UL) : millis() >= 60000UL;
             if (due && id(booted)) id(update_check_soon).execute();
-            // First heartbeat 60 s after the first connect, so the monitor sees a restart quickly
-            if (!ever_up) id(heartbeat_soon).execute();
+            // First heartbeat 60 s after the first connect, so the monitor sees a restart quickly. Not on a wake out
+            // of night deep sleep (timer or key) inside the night window: the board goes back to sleep, and its
+            // pre-sleep report is the heartbeat of that wake. An early report here would clear "asleep" on the
+            // status page, and the sleep report right after would be dropped by the Worker's 5 minute floor (its
+            // hourly pass already used), so the board would turn "quiet". A morning wake and every other start
+            // still send it.
+            if (!ever_up) {
+              const ESPTime hb_now = id(sntp_time).now();
+              const bool sleeps_again = (id(wake_kind) == 1 || id(wake_kind) == 2) && id(set_night).state &&
+                                        id(set_night_sleep).state && hb_now.is_valid() && ${night_in_window}(hb_now);
+              if (sleeps_again) ESP_LOGI("heartbeat", "night wake: no early report, the sleep report follows");
+              else id(heartbeat_soon).execute();
+            }
             // Moved house? (owner decision 2 Dec 2026) A Wi-Fi with a different NAME than the last one joined resets
             // the place to the fallback (place_forget), so the guess below runs on the new network. Only the name
             // counts: the same name with a new password is the same house with a new router password, and keeps the
@@ -629,6 +838,15 @@ interval:
             lambda: 'return !id(heartbeat).is_running();'
           then:
             - script.execute: heartbeat
+  # Night deep sleep: tested every 5 s, so the board sleeps soon after the night screen is up. Not in the last 5
+  # minutes before "Wake at": no sleep cycle and no sleep report starts then, the board just stays awake.
+  - interval: 5s
+    then:
+      - if:
+          condition:
+            lambda: 'return !id(night_sleep_go).is_running() && ${night_sleep_ok} && ${night_sleep_ms} >= 300000UL;'
+          then:
+            - script.execute: night_sleep_go
   - interval: 5min
     then:
       - output.turn_on: bsp_battery_enable
@@ -705,6 +923,16 @@ switch:
     web_server: { sorting_group_id: grp_night, sorting_weight: 1 }
   - id: !extend set_auto
     web_server: { sorting_group_id: grp_view, sorting_weight: 2 }
+  # Night deep sleep on or off (owner decision 2 Dec 2026: on for every board). Off = the night works as before:
+  # night screen, chip awake, settings page reachable. Kit file only: the emulator has no deep sleep.
+  - platform: template
+    id: set_night_sleep
+    name: "Deep sleep at night"
+    icon: mdi:power-sleep
+    entity_category: config
+    optimistic: true
+    restore_mode: RESTORE_DEFAULT_ON
+    web_server: { sorting_group_id: grp_night, sorting_weight: 5 }
 
 datetime:
   - id: !extend set_sleep
@@ -721,3 +949,5 @@ select:
     web_server: { sorting_group_id: grp_view, sorting_weight: 3 }
   - id: !extend set_source
     web_server: { sorting_group_id: grp_weather, sorting_weight: 1 }
+  - id: !extend set_plane_every
+    web_server: { sorting_group_id: grp_radar, sorting_weight: 3 }

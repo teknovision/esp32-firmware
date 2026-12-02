@@ -23,7 +23,6 @@ substitutions:
   home_lat: "47.3648"
   home_lon: "8.6238"
   overhead_m: "200"     # first-boot default of "Over the house distance"
-  check_every: 30s
   # E-paper wears with each full refresh, so a changed screen waits this long unless something important changed.
   # Each device file sets its own value.
   min_refresh_s: "180"
@@ -47,12 +46,14 @@ substitutions:
   # Auto view: after the last plane left the radar range (or a key asked for planes), the screen waits this long
   # before it goes to weather. During that wait the last plane picture stays (the empty planes view is never
   # drawn by Auto, see redraw_if_changed), so a plane grazing the edge of the range and coming back costs no
-  # refresh. Planes are checked every 30 s: 120 s (4 checks) rides out a plane missing from up to 3 lists in a row,
-  # and weather comes about 2 to 2.5 min after the sky emptied rather than up to 6 min.
+  # refresh. At "30 s (live)" plane checks 120 s (4 checks) rides out a plane missing from up to 3 lists in a row,
+  # and weather comes about 2 to 2.5 min after the sky emptied rather than up to 6 min. With slower "Plane checks"
+  # the hold is at least two checks plus 10 s (auto_view_apply), so one missed list still costs no refresh:
+  # 1 min 130 s, 2 min 250 s, 5 min 610 s.
   auto_hold_s: "120"
   # Works out the view to draw (id(view)) from the chosen one (id(view_set)), "Auto view" and the hold above.
   # One statement block, used wherever the chosen view, the plane list or the time can change it.
-  auto_view_apply: '{ const uint32_t now_ = millis(); if (id(auto_plane_ms) != 0 && now_ - id(auto_plane_ms) >= ${auto_hold_s} * 1000UL) { id(auto_plane_ms) = 0; id(auto_peek) = false; } const int v_ = (id(set_auto).state && id(view_set) != 1 && id(auto_plane_ms) == 0) ? 1 : id(view_set); if (v_ != id(view)) { ESP_LOGI("view", "drawing view %d (chosen %d, auto view %s)", v_, id(view_set), id(set_auto).state ? "on" : "off"); id(view) = v_; } }'
+  auto_view_apply: '{ const uint32_t now_ = millis(); if (id(auto_plane_ms) != 0 && now_ - id(auto_plane_ms) >= std::max<uint32_t>(${auto_hold_s}, 2 * id(plane_every_s) + 10) * 1000UL) { id(auto_plane_ms) = 0; id(auto_peek) = false; } const int v_ = (id(set_auto).state && id(view_set) != 1 && id(auto_plane_ms) == 0) ? 1 : id(view_set); if (v_ != id(view)) { ESP_LOGI("view", "drawing view %d (chosen %d, auto view %s)", v_, id(view_set), id(set_auto).state ? "on" : "off"); id(view) = v_; } }'
   ink: COLOR_ON
   paper: COLOR_OFF
   # "true" = the first-boot place above is a real place. "false" here: it is the fallback village, so the board
@@ -64,6 +65,9 @@ substitutions:
   # Fetches and redraws run only when all of this holds: battery not empty, not asleep for the night, Wi-Fi set up.
   # A missing place no longer stops them: a board without a real place works with the fallback place above.
   work_ok: "(id(batt_state) != 2 && !id(night_active) && id(setup_state) < 2)"
+  # Is this local time inside the night window? Shared by night_check and on_boot (a timer wake must decide before
+  # anything draws). The window may cross midnight; equal times mean no night at all.
+  night_in_window: '([](const ESPTime &n) -> bool { const int m = n.hour * 60 + n.minute, s = id(set_sleep).hour * 60 + id(set_sleep).minute, w = id(set_wake).hour * 60 + id(set_wake).minute; return s < w ? (m >= s && m < w) : s > w ? (m >= s || m < w) : false; })'
   # How long the "Wi-Fi joined" screen (setup state 5) stays, in seconds. Its step 3 says "5 minutes": change both.
   wifi_joined_s: "300"
   # Wi-Fi joined right now. No plane, route or weather request starts without it: ESPHome does not hold setup
@@ -134,6 +138,31 @@ esphome:
           id(set_place).make_call().set_value("${place_name}").perform();
           id(geo_busy) = false;
       - script.execute: sync_settings
+      # A start out of deep sleep (wake_kind, from the kit file's deep_sleep on_wake; always 0 on the emulator).
+      # After sync_settings on purpose: it clears night_drawn when it turns the screen to the saved orientation,
+      # which here would cost a needless refresh.
+      - lambda: |-
+          if (id(wake_kind) == 2) {
+            // A key woke the board at night: the same as a press, so "Stay awake" holds the night off (night_check)
+            id(last_press_ms) = std::max<uint32_t>(millis(), 1);
+            ESP_LOGI("night", "woken by a key");
+          } else if (id(wake_kind) == 1) {
+            const ESPTime now = id(sntp_time).now();
+            if (id(set_night).state && now.is_valid() && ${night_in_window}(now)) {
+              // The timer came early (clock drift): the panel still shows the night screen, so count it as drawn;
+              // the kit file puts the board back to sleep without a refresh
+              id(night_active) = true;
+              id(night_drawn) = true;
+              id(last_drawn) = "night";
+              id(night_drawn_wake) = id(set_wake).hour * 60 + id(set_wake).minute;
+              id(force_redraw) = false;
+              ESP_LOGI("night", "timer wake inside the night window: back to sleep");
+            } else {
+              // Morning (owner decision 2 Dec 2026): the night picture stays until the data is in (redraw_if_changed)
+              id(hold_night_pic) = true;
+              ESP_LOGI("night", "timer wake: the night screen stays until planes and weather are in");
+            }
+          }
       # Wi-Fi is usually still joining here; then setup_update starts the first checks when it is up
       - if:
           condition:
@@ -149,6 +178,12 @@ globals:
   - id: range_km
     type: int
     initial_value: "5"
+  - id: plane_every_s       # seconds between plane checks, from "Plane checks" (sync_settings); 30 = live, with fast mode
+    type: int
+    initial_value: "60"
+  - id: check_tick_ms       # millis() when the check tick last started a check, with or without Wi-Fi; 0 = boot
+    type: uint32_t
+    initial_value: "0"
   - id: over_m
     type: float
     initial_value: "${overhead_m}"
@@ -218,7 +253,7 @@ globals:
   - id: feat_over_at        # clock time of the closest point, so the banner stays true while the screen waits
     type: std::string
   # Route per callsign: "airline TAB from code TAB from city TAB to code TAB to city", "" = adsbdb does not know it.
-  # Kept between checks so adsbdb is asked once per flight, not every 30 s.
+  # Kept between checks so adsbdb is asked once per flight, not at every plane check.
   - id: route_cache
     type: std::map<std::string, std::string>
   # Callsigns whose lookup failed for a passing reason (server error, rate limit, no network): millis() of the next try
@@ -353,9 +388,9 @@ globals:
     initial_value: "0"
   - id: batt_empty_drawn    # the empty message is drawn once, then the screen is left alone
     type: bool
-  # Night mode (quiet mode). The board is on USB power, so this is not deep sleep: the chip stays on and only
-  # stops fetching and redrawing, so the frame is calm at night and the e-paper rests.
-  # True deep sleep (for running on the battery) is a later decision, once the kit hangs on the wall.
+  # Night mode (quiet mode): no fetching and no redrawing, so the frame is calm at night and the e-paper rests.
+  # This file only decides about the night screen. Whether the chip also deep sleeps is the kit file's decision
+  # ("Deep sleep at night", night_sleep_ok in plane-board.yaml); the emulator never does.
   - id: night_active        # true while the night screen shows
     type: bool
   - id: night_drawn         # the night screen is drawn once, then the screen is left alone
@@ -367,6 +402,21 @@ globals:
     initial_value: "0"
   - id: btn_woke            # the press that is being handled only woke the board, so it must not also zoom or switch
     type: bool
+  # How this start came about, set by the kit file's deep_sleep on_wake before on_boot runs: 0 any other start
+  # (power on, RESET, update, crash, and always on the emulator), 1 the sleep timer, 2 a key, 3 deep sleep, cause unknown
+  - id: wake_kind
+    type: int
+    initial_value: "0"
+  # Morning after a deep sleep (timer wake): the night picture stays until real data is ready, so no "Waking up" and
+  # no half-filled screen costs a refresh. Cleared by redraw_if_changed, a key press, or after 10 minutes.
+  - id: hold_night_pic
+    type: bool
+    initial_value: "false"
+  # Wake time (minutes after midnight) shown by the night screen on the panel. Was a static in night_check; a global
+  # so on_boot can say the panel still shows it after a timer wake during the night (no redraw needed).
+  - id: night_drawn_wake
+    type: int
+    initial_value: "-1"
   # Setup state, fed by the device file through setup_update:
   # 0 normal, 1 Wi-Fi down for a short while (small note only), 2 Wi-Fi setup screen, 3 choose your place screen
   # (only through setup_update's no_place since the fallback place, 2 Dec 2026; the kit passes false),
@@ -380,7 +430,7 @@ globals:
   - id: net_was_up          # Wi-Fi state at the last setup_update, to catch the moment it comes up
     type: bool
     initial_value: "false"
-  - id: net_catch_up        # set by setup_update: Wi-Fi just came up and the last plane check is 30 s or more old
+  - id: net_catch_up        # set by setup_update: Wi-Fi just came up and the last plane check is one "Plane checks" period or more old
     type: bool
     initial_value: "false"
   - id: setup_qr            # the text in the QR code on the setup screens
@@ -703,6 +753,30 @@ select:
             lambda: 'return id(booted);'
           then:
             - script.execute: { id: setting_changed, kind: 4 }
+  # How often planes are checked (owner decision 2 Dec 2026: 1 min by default, to spare the battery; 30 s keeps the
+  # old live behaviour with fast mode). The saved value is the option index (template_select.cpp:27-35): only ever
+  # append options, never reorder them.
+  - platform: template
+    id: set_plane_every
+    name: "Plane checks"
+    icon: mdi:timer-outline
+    entity_category: config
+    options: ["30 s (live)", "1 min", "2 min", "5 min"]
+    initial_option: "1 min"
+    optimistic: true
+    restore_value: true
+    on_value:
+      - if:
+          condition:
+            lambda: 'return id(booted);'
+          then:
+            # Not setting_changed: nothing on screen changes, so no e-paper refresh is spent on it
+            - script.execute: sync_settings
+            - lambda: |-
+                if (id(fast_mode) && id(plane_every_s) > 30) {
+                  ESP_LOGI("plane", "fast mode off: plane checks are slower than 30 s now");
+                  id(fast_mode) = false;
+                }
 
 text:
   - platform: template
@@ -2053,14 +2127,16 @@ script:
           id(btn_woke) = id(night_active);
           // Not "millis() | 1": that can be 1 ms in the future, and then the press looks 49 days old
           id(last_press_ms) = std::max<uint32_t>(millis(), 1);
+          // Morning hold after a deep sleep: a press must show something at once, not wait for the data
+          id(hold_night_pic) = false;
       - if:
           condition:
             lambda: 'return id(btn_woke);'
           then:
             - script.execute: night_check
 
-  # Decides whether the board should sleep now, and switches between the night screen and normal work.
-  # Run every 30 s, on a button press and when a night setting changes, so a change applies at once.
+  # Decides whether the night screen shows now, and switches between it and normal work; the kit file decides
+  # about deep sleep. Run every 30 s, on a button press and when a night setting changes, so a change applies at once.
   - id: night_check
     then:
       - lambda: |-
@@ -2069,11 +2145,7 @@ script:
           bool want = false;
           // Never sleep without a valid clock, with an empty battery (that screen wins) or during setup
           if (id(set_night).state && now.is_valid() && id(batt_state) != 2 && id(setup_state) < 2) {
-            int m = now.hour * 60 + now.minute;
-            int s = id(set_sleep).hour * 60 + id(set_sleep).minute;
-            int w = id(set_wake).hour * 60 + id(set_wake).minute;
-            // The window may cross midnight; equal times mean no night at all
-            bool in = s < w ? (m >= s && m < w) : s > w ? (m >= s || m < w) : false;
+            bool in = ${night_in_window}(now);
             float mins = id(set_awake_min).has_state() && !std::isnan(id(set_awake_min).state) ? id(set_awake_min).state : 10.0f;
             uint32_t stay = (uint32_t) (std::max(1.0f, std::min(mins, 60.0f)) * 60000.0f);
             bool pressed = id(last_press_ms) != 0 && millis() - id(last_press_ms) < stay;
@@ -2082,10 +2154,9 @@ script:
             ESP_LOGD("night", "check: in window %d, recent press %d", (int) in, (int) pressed);
           }
           // Already asleep but the wake time changed: draw the night screen again so it tells the truth
-          static int drawn_wake = -1;
           int wake_now = id(set_wake).hour * 60 + id(set_wake).minute;
-          if (want && id(night_active) && wake_now != drawn_wake) id(night_drawn) = false;
-          drawn_wake = wake_now;
+          if (want && id(night_active) && wake_now != id(night_drawn_wake)) id(night_drawn) = false;
+          id(night_drawn_wake) = wake_now;
           if (want == id(night_active)) return;
           id(night_active) = want;
           id(force_redraw) = true;
@@ -2171,9 +2242,9 @@ script:
           }
           // Wi-Fi just came up (first time after boot, or after a drop): catch up at once if a plane check is due.
           // fetch_last_ms is only set by checks that reached the network, so a drop that skipped a check counts.
-          // 30 s = check_every; a shorter drop missed nothing and the 30 s interval carries on as usual.
+          // One "Plane checks" period (plane_every_s); a shorter drop missed nothing and the check tick carries on as usual.
           id(net_catch_up) = id(booted) && wifi_ok && !id(net_was_up) && ${work_ok} &&
-                             (id(fetch_last_ms) == 0 || millis() - id(fetch_last_ms) >= 30000UL);
+                             (id(fetch_last_ms) == 0 || millis() - id(fetch_last_ms) >= id(plane_every_s) * 1000UL);
           id(net_was_up) = wifi_ok;
           if (id(net_catch_up)) ESP_LOGI("plane", "Wi-Fi up: first checks now");
           if (saved != id(setup_saved) && st == 2) id(force_redraw) = true;
@@ -2209,6 +2280,11 @@ script:
           static const int ranges[] = {5, 10, 15, 25};
           id(range_km) = ranges[std::min<size_t>(id(set_range).active_index().value_or(0), 3)];
           id(view_set) = std::min<size_t>(id(set_view).active_index().value_or(0), 2);
+          // Before auto_view_apply, which reads plane_every_s for the Auto view hold
+          {
+            static const int every[] = {30, 60, 120, 300};
+            id(plane_every_s) = every[std::min<size_t>(id(set_plane_every).active_index().value_or(1), 3)];
+          }
           ${auto_view_apply}
           // Screen orientation: turn the drawing at run time. Only a change forces a redraw, and the once-only
           // screens (night, battery empty) are drawn again so they do not stay the old way round.
@@ -2467,8 +2543,8 @@ script:
                 condition:
                   lambda: 'return ${net_up};'
                 then:
-                # Main source: adsb.fi open data (1 request per second allowed, we ask every 30 s; personal use, cite
-                # adsb.fi with a link, see github.com/adsbfi/opendata). adsb.lol allows only 500 a day, so it is only
+                # Main source: adsb.fi open data (1 request per second allowed, we ask every 30 s to 5 min, set by
+                # "Plane checks"; personal use, cite adsb.fi with a link, see github.com/adsbfi/opendata). adsb.lol allows only 500 a day, so it is only
                 # the fallback.
                 - lambda: 'id(plane_try_lol) = false;'
                 - http_request.get:
@@ -2780,12 +2856,13 @@ script:
             for (auto &p : air) {
               if (p.dist < ring_m) { if (inside == 0) who = p.flight; inside++; }
             }
-            const bool want = inside > 0 && id(view) != 1 && ${work_ok};
+            // Only on "30 s (live)" plane checks: slower settings were chosen to spare the battery
+            const bool want = inside > 0 && id(view) != 1 && ${work_ok} && id(plane_every_s) <= 30;
             if (want && !id(fast_mode))
               ESP_LOGI("plane", "fast mode on: %s%s inside the %.1f km ring", who.c_str(),
                        inside > 1 ? (" and " + to_string(inside - 1) + " more").c_str() : "", ${ring_step_km});
             else if (!want && id(fast_mode))
-              ESP_LOGI("plane", "fast mode off: %s", inside > 0 ? "weather view or board not working now" : "no plane inside the ring");
+              ESP_LOGI("plane", "fast mode off: %s", inside > 0 ? "weather view, slower plane checks or board not working now" : "no plane inside the ring");
             id(fast_mode) = want;
           }
           // No data source in the footer (owner, 2026-11-26): the credits are on the settings page
@@ -3202,7 +3279,8 @@ script:
   # ---------- battery ----------
   # The device file calls this with a fresh percent (NAN when there is no reading).
   # Empty at 3 % or less; it stays empty until the level is back above the warning level, or a restart.
-  # No deep sleep here on purpose: whether to sleep between checks is a decision for when the kit is on the wall.
+  # No deep sleep here: the night deep sleep lives in the kit file (plane-board.yaml, night_sleep_go), and an empty
+  # battery does not deep sleep (out of scope, 2 Dec 2026).
   - id: battery_update
     parameters:
       pct: float
@@ -3297,6 +3375,20 @@ script:
             id(last_refresh_ms) = std::max<uint32_t>(millis(), 1);
             id(eink).update();
             return;
+          }
+          // Morning after a deep sleep (hold_night_pic, set by on_boot on a timer wake): leave the night picture up
+          // until the first plane check is in and, when a weather view will show, the weather too, so the first
+          // refresh of the day is the real screen (owner decision 2 Dec 2026). A check without Wi-Fi does not count.
+          // After 10 minutes it gives up and the normal no-Wi-Fi texts show. The screens above (update, Wi-Fi reset,
+          // empty battery, setup, night) still win at once.
+          if (id(hold_night_pic)) {
+            const bool planes_done = id(plane_ok_once) || (id(fail_count) > 0 && (${net_up}));
+            const bool weather_done = id(view) == 0 || id(w_have) || id(wx_fail) > 0;
+            if (!(planes_done && weather_done) && millis() < 600000UL) return;
+            id(hold_night_pic) = false;
+            // The night picture must go now: without this the Auto view rule below keeps it up under an empty sky,
+            // because no night_check turns the night off after a deep sleep (night_active starts false)
+            id(force_redraw) = true;
           }
           // Auto view never draws the empty planes view on its own: while the hold runs after the last plane left,
           // the last picture stays (no refresh at all). A forced redraw (a setting, the end of the night) cannot
@@ -3456,26 +3548,37 @@ interval:
           then:
             - lambda: 'id(wake_step) = true;'
             - script.execute: redraw_if_changed
-  # No fetching while the battery is empty, at night or during setup (see work_ok at the top)
-  - interval: ${check_every}
+  # Plane checks every plane_every_s ("Plane checks"). A 5 s tick, because the period is a setting now. No fetching
+  # while the battery is empty, at night or during setup (work_ok). In fast mode the fast interval below fetches, so
+  # the two never ask back to back.
+  - interval: 5s
     then:
       - if:
           condition:
-            # In fast mode the interval below does the fetching, so the two never ask back to back. A check that
-            # started less than 20 s ago (Wi-Fi catch-up, a key, a setting) is fresh enough: no second one right after.
-            lambda: 'return ${work_ok} && !id(fast_mode) && (id(fetch_last_ms) == 0 || millis() - id(fetch_last_ms) >= 20000UL);'
+            lambda: |-
+              if (!(${work_ok}) || id(fast_mode)) return false;
+              const uint32_t now = millis();
+              // A check that started less than 20 s ago (Wi-Fi catch-up, a key, a setting) is fresh enough
+              const uint32_t p = std::max<uint32_t>(20000UL, id(plane_every_s) * 1000UL - 2500UL);
+              if (id(fetch_last_ms) != 0 && now - id(fetch_last_ms) < p) return false;
+              // Also counts checks made without Wi-Fi (they do not set fetch_last_ms), so a Wi-Fi outage is one
+              // miss per period, as before, not one every 5 s
+              if (now - id(check_tick_ms) < p) return false;
+              id(check_tick_ms) = std::max<uint32_t>(now, 1);
+              return true;
           then:
             - script.execute: fetch
   # Fast mode: fetch more often while a plane is inside the innermost ring. Ends at once when the view is
-  # weather only or work stops (night, empty battery, setup); a fetch without a plane inside ends it too.
+  # weather only, "Plane checks" is slower than 30 s or work stops (night, empty battery, setup); a fetch without a
+  # plane inside ends it too.
   - interval: ${fast_check_every}
     then:
       - if:
           condition:
             lambda: |-
               if (!id(fast_mode)) return false;
-              if (id(view) == 1 || !(${work_ok})) {
-                ESP_LOGI("plane", "fast mode off: %s", id(view) == 1 ? "weather view" : "board not working now");
+              if (id(view) == 1 || !(${work_ok}) || id(plane_every_s) > 30) {
+                ESP_LOGI("plane", "fast mode off: %s", id(view) == 1 ? "weather view" : id(plane_every_s) > 30 ? "slower plane checks" : "board not working now");
                 id(fast_mode) = false;
                 return false;
               }
