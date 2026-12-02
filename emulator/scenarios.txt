@@ -12,6 +12,12 @@ planes-last-plane|demo|planes|140|re:^0.5.hSWR123|0|5|Planes view after the demo
 planes-last-plane-other|nologo|planes-other|140|re:^0.5.hEDW12.*SWR123|0|5|Planes view, "Last plane nearby" without a logo, another flight as the last one over
 planes-last-plane-no-route|demo|planes-noroute|12|last|120000|5|Planes view, "Last plane nearby" for a plane with no airline code: no logo, no route row
 planes-last-plane-expired|demo|planes-expired|12|last|120000|5|Planes view, last plane older than 12 hours: the plain "No planes nearby" poster
+planes-kinds-25km|demo|planes-kinds|15|last|0|25|Aircraft kinds at 25 km: jets, propeller planes, a helicopter and a framed military helicopter; the airliner featured
+planes-kinds-5km|demo|planes-kinds|15|last|0|5|Aircraft kinds at 5 km: a propeller plane, a helicopter and a framed military jet beside the featured airliner
+planes-private|demo|planes-private|15|last|0|25|A private propeller plane featured: description as the name, registration on line 2, no route row
+planes-helicopter|demo|planes-heli|15|last|0|25|A helicopter featured: the featured helicopter mark and its label
+planes-military|demo|planes-mil|15|last|0|25|A military aircraft featured: MILITARY tag, registration, framed mark, label clear of the frame
+planes-kinds-unknown-type|demo|planes-unknown|15|last|0|25|Two planes without a type code: category A7 draws the helicopter mark, no category the triangle
 planes-no-logo-airline|nologo|planes|25|last|1309000|25|Planes view, airline without a logo (name as text)
 planes-low-battery-mark|demo|low-battery|12|last|0|5|Planes view with the low battery mark (8 %)
 planes-looking-first-check|nodemo|planes|6|first|0|5|Planes view at boot before any check, no note
@@ -29,6 +35,8 @@ combined-last-plane|demo|combined|140|re:^2.5.hSWR123|0|5|Planes and weather vie
 combined-last-plane-no-route|demo|combined-noroute|12|last|120000|5|Planes and weather view, "Last plane nearby" with no route: the type in its place
 combined-last-plane-other|nologo|combined-other|140|re:^2.5.hEDW12.*SWR123|0|5|Planes and weather view, "Last plane nearby" without a logo
 combined-dry-no-plane|dry|combined|12|last|120000|5|Planes and weather view, dry day, no plane
+combined-private|demo|combined-private|15|last|0|25|Planes and weather view, a private propeller plane featured
+combined-military|demo|combined-mil|15|last|0|25|Planes and weather view, a military aircraft featured: MILITARY tag on line 2
 combined-no-logo-airline|nologo|combined|25|last|1309000|25|Planes and weather view, airline without a logo
 combined-waking-no-plane-data|nodemo|combined|75|last|0|5|Planes and weather view, "Waking up" and "No plane data: No Wi-Fi"
 combined-nowifi-after-10-min|nodemo|combined|8|last|605000|5|Planes and weather view, "No Wi-Fi" weather (uptime over 10 min)

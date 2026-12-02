@@ -108,6 +108,20 @@ script:
           const char *o = getenv("PB_ORIENT");
           const std::string sc = id(scn);
           ESP_LOGI("shots", "scenario %s, orientation %s", sc.c_str(), o ? o : "landscape");
+          // Made-up skies of the aircraft kinds (layout spec 12.5), chosen before the settings below start a plane check
+          {
+            const int sky = sc.find("-kinds") != std::string::npos ? 1 : sc.find("-private") != std::string::npos ? 2 :
+                            sc.find("-heli") != std::string::npos ? 3 : sc.find("-mil") != std::string::npos ? 4 :
+                            sc.find("-unknown") != std::string::npos ? 5 : 0;
+            if (sky != 0) {
+              id(demo_sky) = sky;
+              id(demo_sky_ms) = millis();
+              // The boot check saw the moving demo pair: forget its pass and its snapshot, so only this sky shows
+              id(last_overhead) = "";
+              id(last_over_flight) = "";
+              id(last_flight) = "";
+            }
+          }
           // "Plane checks" at 30 s (live): the scenario timings and the fast mode frames were made for 30 s checks
           id(set_plane_every).make_call().set_index(0).perform();
           id(set_auto).turn_off();

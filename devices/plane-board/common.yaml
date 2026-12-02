@@ -89,6 +89,21 @@ substitutions:
   # is the one without it, dot for dot. A name of its own: it is a different kind of control, and key_x keeps its
   # rule of exactly three numbers.
   reset_x: ""
+  # Network text to the plain ASCII the fonts hold: accents folded, typographic quotes and dashes made plain, anything
+  # else a question mark, control characters a space. Used by parse_route and parse_planes.
+  fold_ascii: >-
+    ([](const std::string &in) -> std::string { static const char *tab = "AAAAAAACEEEEIIIIDNOOOOOxOUUUUYTsaaaaaaaceeeeiiiidnooooo/ouuuuyty" "AaAaAaCcCcCcCcDdDdEeEeEeEeEeGgGgGgGgHhHhIiIiIiIiIiIiJjKkkLlLlLlLlLlNnNnNnnNnOoOoOoOoRrRrRrSsSsSsSsTtTtTtUuUuUuUuUuUuWwYyYZzZzZzs"; std::string out; for (size_t i = 0; i < in.size(); i++) { uint8_t c = in[i]; if (c < 0x80) { out += c < 0x20 ? ' ' : (char) c; continue; } uint32_t cp = 0; int more = 0; if ((c & 0xE0) == 0xC0) { cp = c & 0x1F; more = 1; } else if ((c & 0xF0) == 0xE0) { cp = c & 0x0F; more = 2; } else if ((c & 0xF8) == 0xF0) { cp = c & 0x07; more = 3; } for (int j = 0; j < more && i + 1 < in.size(); j++) cp = (cp << 6) | (in[++i] & 0x3F); if (cp >= 0xC0 && cp < 0x180) out += tab[cp - 0xC0]; else if (cp == 0x2019 || cp == 0x2018) out += '\''; else if (cp == 0x2013 || cp == 0x2014) out += '-'; else out += '?'; } return out; })
+  # Which list of plane types a type code is in (layout spec 12.1), as one number: 0 A320 family, 1 737 family, 2
+  # A380, 3 four engine heavies, 4 twin engine heavies, 5 regional airliners, 6 swept wing business jets, 7 straight
+  # wing business jets, 8 turboprop airliners, 9 small twins, 10 helicopters, 11 single engine, -1 in no list. The
+  # silhouette (pick_silhouette) and the radar mark (kind_of_class) both read it, so the two can never disagree.
+  type_class: >-
+    ([](const std::string &t) -> int { auto is = [&](std::initializer_list<const char *> ps) {
+    for (auto p : ps) if (t.rfind(p, 0) == 0) return true; return false; };
+    if (is({"A318", "A319", "A320", "A321", "A19N", "A20N", "A21N"})) return 0; if (is({"B731", "B732", "B733", "B734", "B735", "B736", "B737", "B738", "B739", "B37M", "B38M", "B39M", "B3XM"})) return 1; if (is({"A388"})) return 2; if (t == "C17" || is({"B74", "A34", "A124", "IL76", "IL96", "B52", "C5M", "C130", "A400", "K35R", "E3TF"})) return 3; if (is({"A30", "A310", "A33", "A35", "B75", "B76", "B77", "B78", "MD11", "DC10", "A3ST", "A332", "KC2"})) return 4; if (is({"E170", "E175", "E190", "E195", "E75L", "E75S", "E290", "E295", "BCS1", "BCS3", "F100", "F70", "B712", "RJ70", "RJ85", "RJ1H", "SU95", "MD8", "MD90", "B721", "B722"})) return 5; if (is({"CRJ", "CL30", "CL35", "CL60", "GLEX", "GL5T", "GL7T", "GLF", "GA5C", "GA6C", "GA7C", "GA8C", "G150", "G280", "FA10", "FA20", "FA50", "FA5X", "FA6X", "FA7X", "FA8X", "F2TH", "F900", "E35L", "E545", "E550", "E55P", "LJ", "C680", "C68A", "C700", "C750", "H25", "HDJT", "PC24"})) return 6; if (is({"C500", "C501", "C510", "C525", "C526", "C25A", "C25B", "C25C", "C25M", "C550", "C551", "C55B", "C560", "C56X", "C650", "BE40", "PRM1", "E50P", "SF50", "EA50"})) return 7; if (is({"AT43", "AT44", "AT45", "AT46", "AT72", "AT73", "AT75", "AT76", "DH8", "SF34", "SB20", "D328", "JS31", "JS32", "JS41", "F27", "F50", "SW4", "B190", "CL2T", "DHC7"})) return 8; if (is({"BE10", "BE20", "BE30", "BE50", "BE55", "BE56", "BE58", "BE60", "BE76", "BE95", "BE99", "BE9L", "BE9T", "B350", "PA23", "PA30", "PA31", "PA34", "PA44", "PA60", "P68", "DA42", "DA62", "C303", "C310", "C320", "C335", "C340", "C402", "C404", "C411", "C414", "C421", "C425", "C441", "DHC6", "PC6T"})) return 9; if (is({"EC20", "EC25", "EC30", "EC35", "EC45", "EC55", "EC75", "H120", "H125", "H130", "H135", "H145", "H155", "H160", "H175", "H500", "AS32", "AS3B", "AS50", "AS55", "AS65", "A109", "A119", "A129", "A139", "A149", "A169", "A189", "B06", "B407", "B412", "B427", "B429", "B430", "R22", "R44", "R66", "S76", "S92", "BK17", "NH90", "EXPL", "MD52", "MD60", "G2CA", "CABR", "UH1"})) return 10; if (is({"C150", "C152", "C162", "C170", "C172", "C175", "C177", "C180", "C182", "C185", "C195", "C205", "C206", "C207", "C208", "C210", "C72R", "C77R", "P210", "PA18", "PA22", "PA24", "PA25", "PA28", "PA32", "PA38", "PA46", "P28", "P32", "P46", "DA20", "DA40", "DA50", "SR20", "SR22", "S22T", "M20", "BE23", "BE24", "BE33", "BE35", "BE36", "PC6", "PC7", "PC9", "PC12", "PC21", "TBM", "DR40", "DV20", "AAT3", "TB10", "TB20", "TB21", "RV", "G115", "GA8"})) return 11; return -1; })
+  # The radar mark of a type list: 0 jet (the triangle), 1 propeller plane (turboprop airliners, small twins, single
+  # engine), 2 helicopter, -1 type in no list (then the emitter category decides, in parse_planes)
+  kind_of_class: "([](int c) -> int { return c < 0 ? -1 : c == 10 ? 2 : (c == 8 || c == 9 || c == 11) ? 1 : 0; })"
   # "Last plane nearby" (layout spec section 9.1): the planes part would otherwise say "No planes nearby" (no
   # featured plane, plane data present, not checking a wider range) and a snapshot of the last featured plane exists
   # that is at most 12 hours old. 12 hours, because below that a bare clock time cannot be read as the wrong day.
@@ -249,8 +264,8 @@ globals:
   - id: booted              # settings fire on_value while they restore; ignore those
     type: bool
   # Planes in the air on the radar, nearest first: x and y in metres from the house (east, north), track in degrees, speed in m/s, 1 if featured
-  - id: radar_pts
-    type: std::vector<std::array<float, 5>>
+  - id: radar_pts           # (a sixth number since layout spec 12.1: the mark kind, 0 jet, 1 propeller, 2 helicopter, plus 4 when military)
+    type: std::vector<std::array<float, 6>>
   - id: radar_hex
     type: std::vector<std::string>
   # Past positions per plane (hex code), in metres from the house, oldest first. Metres do not depend on the
@@ -278,6 +293,14 @@ globals:
     type: int
   - id: feat_over_at        # clock time of the closest point, so the banner stays true while the screen waits
     type: std::string
+  # For a plane without an airline (layout spec 12.3), read for the featured plane only: its plain description (cut
+  # to 40), its registration (cut to 12) and the military flag (dbFlags bit 1)
+  - id: feat_desc
+    type: std::string
+  - id: feat_reg
+    type: std::string
+  - id: feat_mil
+    type: bool
   # Route per callsign: "airline TAB from code TAB from city TAB to code TAB to city", "" = adsbdb does not know it.
   # Kept between checks so adsbdb is asked once per flight, not at every plane check.
   - id: route_cache
@@ -322,6 +345,13 @@ globals:
   - id: last_seen_ms        # millis() of that check, for the 12 hour limit (unsigned subtraction)
     type: uint32_t
     initial_value: "0"
+  # The same three for the last plane, so a plane without an airline keeps its description as its name there
+  - id: last_desc
+    type: std::string
+  - id: last_reg
+    type: std::string
+  - id: last_mil
+    type: bool
   - id: status_text
     type: std::string
     initial_value: '"Waiting for the first check"'
@@ -331,6 +361,14 @@ globals:
     initial_value: "nullptr"
   - id: demo_body
     type: std::string
+  # Demo only: which made-up sky (0 the moving demo pair; 1 mixed kinds, 2 a private plane, 3 a helicopter, 4 a
+  # military aircraft, 5 planes without a type code; layout spec 12.5) and the millis() it started, so its planes move
+  - id: demo_sky
+    type: int
+    initial_value: "0"
+  - id: demo_sky_ms
+    type: uint32_t
+    initial_value: "0"
   - id: fetch_ok
     type: bool
   - id: fetch_last_ms       # millis() when the last live plane fetch started, 0 = none yet (keeps the asking polite)
@@ -1747,23 +1785,12 @@ display:
       // ICAO type code -> picture. Full codes where a short prefix would catch other kinds
       // (C17 is a jet transport, GA8 a single prop, PA32 and BE35 singles). Generic airliner when unsure.
       auto pick_silhouette = [&](const std::string &t) -> image::Image * {
-        auto is = [&](std::initializer_list<const char *> ps) {
-          for (auto p : ps) if (t.rfind(p, 0) == 0) return true;
-          return false;
-        };
-        if (is({"A318", "A319", "A320", "A321", "A19N", "A20N", "A21N"})) return id(sil_a320);
-        if (is({"B731", "B732", "B733", "B734", "B735", "B736", "B737", "B738", "B739", "B37M", "B38M", "B39M", "B3XM"})) return id(sil_b738);
-        if (is({"A388"})) return id(sil_a380);
-        if (is({"B74", "A34", "A124", "IL76", "IL96", "B52", "C17", "C5M", "C130", "A400", "K35R", "E3TF"})) return id(sil_heavy_4e);
-        if (is({"A30", "A310", "A33", "A35", "B75", "B76", "B77", "B78", "MD11", "DC10", "A3ST", "A332", "KC2"})) return id(sil_heavy_2e);
-        if (is({"E170", "E175", "E190", "E195", "E75L", "E75S", "E290", "E295", "BCS1", "BCS3", "F100", "F70", "B712", "RJ70", "RJ85", "RJ1H", "SU95", "MD8", "MD90", "B721", "B722"})) return id(sil_airliner);
-        if (is({"CRJ", "CL30", "CL35", "CL60", "GLEX", "GL5T", "GL7T", "GLF", "GA5C", "GA6C", "GA7C", "GA8C", "G150", "G280", "FA10", "FA20", "FA50", "FA5X", "FA6X", "FA7X", "FA8X", "F2TH", "F900", "E35L", "E545", "E550", "E55P", "LJ", "C680", "C68A", "C700", "C750", "H25", "HDJT", "PC24"})) return id(sil_jet_swept);
-        if (is({"C500", "C501", "C510", "C525", "C526", "C25A", "C25B", "C25C", "C25M", "C550", "C551", "C55B", "C560", "C56X", "C650", "BE40", "PRM1", "E50P", "SF50", "EA50"})) return id(sil_jet_nonswept);
-        if (is({"AT43", "AT44", "AT45", "AT46", "AT72", "AT73", "AT75", "AT76", "DH8", "SF34", "SB20", "D328", "JS31", "JS32", "JS41", "F27", "F50", "SW4", "B190", "CL2T", "DHC7"})) return id(sil_twin_large);
-        if (is({"BE10", "BE20", "BE30", "BE50", "BE55", "BE56", "BE58", "BE60", "BE76", "BE95", "BE99", "BE9L", "BE9T", "B350", "PA23", "PA30", "PA31", "PA34", "PA44", "PA60", "P68", "DA42", "DA62", "C303", "C310", "C320", "C335", "C340", "C402", "C404", "C411", "C414", "C421", "C425", "C441", "DHC6", "PC6T"})) return id(sil_twin_small);
-        if (is({"EC20", "EC25", "EC30", "EC35", "EC45", "EC55", "EC75", "H120", "H125", "H130", "H135", "H145", "H155", "H160", "H175", "H500", "AS32", "AS3B", "AS50", "AS55", "AS65", "A109", "A119", "A129", "A139", "A149", "A169", "A189", "B06", "B407", "B412", "B427", "B429", "B430", "R22", "R44", "R66", "S76", "S92", "BK17", "NH90", "EXPL", "MD52", "MD60", "G2CA", "CABR", "UH1"})) return id(sil_helicopter);
-        if (is({"C150", "C152", "C162", "C170", "C172", "C175", "C177", "C180", "C182", "C185", "C195", "C205", "C206", "C207", "C208", "C210", "C72R", "C77R", "P210", "PA18", "PA22", "PA24", "PA25", "PA28", "PA32", "PA38", "PA46", "P28", "P32", "P46", "DA20", "DA40", "DA50", "SR20", "SR22", "S22T", "M20", "BE23", "BE24", "BE33", "BE35", "BE36", "PC6", "PC7", "PC9", "PC12", "PC21", "TBM", "DR40", "DV20", "AAT3", "TB10", "TB20", "TB21", "RV", "G115", "GA8"})) return id(sil_cessna);
-        return id(sil_airliner);
+        // The lists live in the type_class substitution, shared with the radar mark (layout spec 12.1)
+        image::Image *const by_class[12] = {id(sil_a320), id(sil_b738), id(sil_a380), id(sil_heavy_4e), id(sil_heavy_2e),
+                                            id(sil_airliner), id(sil_jet_swept), id(sil_jet_nonswept), id(sil_twin_large),
+                                            id(sil_twin_small), id(sil_helicopter), id(sil_cessna)};
+        const int c = ${type_class}(t);
+        return c < 0 ? id(sil_airliner) : by_class[c];
       };
 
       // Route text is only looked up for ICAO airline callsigns: 3 letters, a digit, then up to 4 capitals or digits
@@ -1832,11 +1859,61 @@ display:
       };
       // Big featured block: airline (logo or name), flight and type, route, silhouette and numbers (planes view)
       // live: the featured plane (an unknown route gets its note); else the snapshot (no route kept: no route row)
+      // Airline known (layout spec 12.3): a logo for the callsign, or an airline name from the route lookup. Then the
+      // panel is exactly as it was, military flag or not.
+      auto airline_known = [&](const std::string &cs, const std::vector<std::string> &rp) {
+        return logo_for(cs) != nullptr || (!rp.empty() && !rp[0].empty());
+      };
+      // Line 2 of a plane without an airline: the flight (or, when the flight is the registration without its
+      // dashes, the registration as written) and the type. With no description the flight is the title, so line 2
+      // is the type alone, as before.
+      auto line2_of = [](const std::string &flight, const std::string &type, const std::string &desc, const std::string &reg) -> std::string {
+        if (desc.empty()) return type;
+        std::string plain;
+        for (char ch : reg) if (ch != '-') plain += ch;
+        return (!reg.empty() && plain == flight ? reg : flight) + "   " + type;
+      };
+      // The MILITARY tag: a 2 px outline, never a black bar (black bars on this board mean "over the house" and the
+      // second place). 30 px high, the word plus 20 px wide. Returns its width.
+      auto mil_tag = [&](int x, int y, bool right) -> int {
+        const int w = text_w("MILITARY", id(f_small_bold)) + 20;
+        if (right) x -= w;
+        it.rectangle(x, y, w, 30, ink);
+        it.rectangle(x + 1, y + 1, w - 2, 28, ink);
+        it.print(x + 10, y + 3, id(f_small_bold), ink, "MILITARY");
+        return w;
+      };
+      // Does a plane without an airline get the row under its name: its route, the MILITARY tag, or (an airline
+      // flight number only, live) the route note. Else the stack closes up.
+      auto has_row = [&](const std::string &cs, const std::vector<std::string> &rp, bool live, bool mil) {
+        return !rp.empty() || mil || (live && callsign_ok(cs));
+      };
       auto plane_head_of = [&](int y0, const std::string &cs, const std::string &flight, const std::string &type,
-                               const std::vector<std::string> &rp, bool live) {
+                               const std::vector<std::string> &rp, bool live, const std::string &desc,
+                               const std::string &reg, bool mil) {
         image::Image *logo = logo_for(cs);
         int ry = y0 + (portrait ? 72 : 84);
-        if (logo != nullptr) {
+        if (!airline_known(cs, rp)) {
+          // No airline: the plain description is the name (as the data gives it), then flight and type
+          const std::string title = desc.empty() ? flight : desc;
+          const int aw = portrait ? 448 : 364;
+          font::Font *tf = text_w(title, id(f_big)) <= aw ? id(f_big) : text_w(title, id(f_mid)) <= aw ? id(f_mid) : id(f_small_bold);
+          it.print(16, tf == id(f_big) ? y0 - 8 : tf == id(f_mid) ? y0 : y0 + 4, tf, ink, fit(title, tf, aw).c_str());
+          it.print(16, y0 + 36, id(f_mid), ink, fit(line2_of(flight, type, desc, reg), id(f_mid), aw).c_str());
+          if (rp.empty()) {
+            if (mil) {
+              // The row holds the tag and the registration
+              mil_tag(16, y0 + 92, false);
+              if (!reg.empty()) {
+                it.print(226, y0 + 84, id(f_small), ink, "Registration");
+                it.print(226, y0 + 105, id(f_mid), ink, fit(reg, id(f_mid), portrait ? 238 : 154).c_str());
+              }
+            } else if (live && callsign_ok(cs)) {
+              it.print(16, ry + 12, id(f_small_bold), ink, route_note());
+            }
+            return;
+          }
+        } else if (logo != nullptr) {
           // Logo in a box up to 200 x 56 at (16, y0), left aligned and centred in the box height; flight and type
           // beside it at x 226, the destination code column, so they line up with the route below. Cut at the
           // column's right edge (x 380 landscape, 464 portrait).
@@ -1868,7 +1945,9 @@ display:
           it.print(16, ry + 12, id(f_small_bold), ink, route_note());
         }
       };
-      auto plane_head = [&](int y0) { plane_head_of(y0, id(feat_callsign), id(feat_flight), id(feat_type), part, true); };
+      auto plane_head = [&](int y0) {
+        plane_head_of(y0, id(feat_callsign), id(feat_flight), id(feat_type), part, true, id(feat_desc), id(feat_reg), id(feat_mil));
+      };
       auto stat = [&](int x, int y, const char *label, const std::string &value, font::Font *vf) {
         it.print(x, y, id(f_small), ink, label);
         it.print(x, y + 21, vf, ink, value.c_str());
@@ -1885,6 +1964,42 @@ display:
         int x1, y1, w, h;
         it.get_text_bounds(x, y, t, f, a, &x1, &y1, &w, &h);
         return {x1, y1, w, h};
+      };
+      // A stroke w px wide from (x0, y0) to (x1, y1): two filled triangles over the rectangle widened by w/2 to each
+      // side, so a slanted bar keeps its width at every heading
+      auto bar = [&](float x0, float y0, float x1, float y1, float w) {
+        const float dx = x1 - x0, dy = y1 - y0, ln = std::max(1.0f, sqrtf(dx * dx + dy * dy));
+        const float nx = -dy / ln * w / 2, ny = dx / ln * w / 2;
+        it.filled_triangle(lroundf(x0 + nx), lroundf(y0 + ny), lroundf(x1 + nx), lroundf(y1 + ny), lroundf(x1 - nx), lroundf(y1 - ny), ink);
+        it.filled_triangle(lroundf(x0 + nx), lroundf(y0 + ny), lroundf(x1 - nx), lroundf(y1 - ny), lroundf(x0 - nx), lroundf(y0 - ny), ink);
+      };
+      // Propeller plane (layout spec 12.2): body, straight wing and tail as three strokes, turned with the track.
+      // Featured: size 13, 4 px strokes; others: size 8, 2 px.
+      auto prop_mark = [&](int cx, int cy, float ux, float uy, bool feat) {
+        const float sz = feat ? 13.0f : 8.0f, w = feat ? 4.0f : 2.0f, nx = -uy, ny = ux;
+        bar(cx - ux * sz, cy - uy * sz, cx + ux * sz * 0.9f, cy + uy * sz * 0.9f, w);
+        const float wx = cx + ux * sz * 0.25f, wy = cy + uy * sz * 0.25f;
+        bar(wx - nx * sz * 0.95f, wy - ny * sz * 0.95f, wx + nx * sz * 0.95f, wy + ny * sz * 0.95f, w);
+        const float tx = cx - ux * sz * 0.9f, ty = cy - uy * sz * 0.9f;
+        bar(tx - nx * sz * 0.4f, ty - ny * sz * 0.4f, tx + nx * sz * 0.4f, ty + ny * sz * 0.4f, w);
+      };
+      // Helicopter (layout spec 12.2, the chosen candidate): the rotor disc seen from above, a circle with its two
+      // blades as a fixed X (the screen diagonals, clean at every heading; a rotor has no heading), and a tail that
+      // tapers to a point behind it, the only part that turns. Kept in this one helper so the shape can be swapped
+      // without touching the radar. Featured: radius 8 with a 2 px ring, tail tip 19; others: radius 5, tip 12.
+      auto heli_mark = [&](int cx, int cy, float ux, float uy, bool feat) {
+        const int r = feat ? 8 : 5, arm = feat ? 5 : 3;
+        const float hw = feat ? 4.0f : 2.0f, tip = feat ? 19.0f : 12.0f, back = r - 1, nx = -uy, ny = ux;
+        const float bx = cx - ux * back, by = cy - uy * back;
+        it.filled_triangle(lroundf(bx + nx * hw), lroundf(by + ny * hw), lroundf(bx - nx * hw), lroundf(by - ny * hw),
+                           lroundf(cx - ux * tip), lroundf(cy - uy * tip), ink);
+        it.filled_circle(cx, cy, r, paper);
+        it.circle(cx, cy, r, ink);
+        if (feat) it.circle(cx, cy, r - 1, ink);
+        for (int k2 = 0; k2 < (feat ? 2 : 1); k2++) {
+          it.line(cx - arm + k2, cy - arm, cx + arm + k2, cy + arm, ink);
+          it.line(cx + arm + k2, cy - arm, cx - arm + k2, cy + arm, ink);
+        }
       };
       // xr, yr: where range_corner prints the range next to this radar, so the label stays off it too
       auto radar = [&](int cx, int cy, int xr, int yr) {
@@ -1977,22 +2092,47 @@ display:
             // Where it will be in 60 s at this speed
             if (p[3] > 1.0f) dashed(px, py, px + ux * p[3] * 60.0f * k, py + uy * p[3] * 60.0f * k);
 
+            // The mark by kind (layout spec 12.2): the jet triangle as before, the propeller cross, the helicopter;
+            // a military aircraft gets a diamond frame around whatever its mark is
+            const int kd = (int) lroundf(p[5]);
+            const int kind = kd & 3;
+            const bool mil = (kd & 4) != 0;
             // Arrow: a triangle pointing along the track
             float s = feat ? 13.0f : 8.0f;
             float tx = px + ux * s, ty = py + uy * s;
             float bx = px - ux * s * 0.7f, by = py - uy * s * 0.7f;
             float nx = -uy * s * 0.65f, ny = ux * s * 0.65f;
+            const int cxp = (int) lroundf(px), cyp = (int) lroundf(py);
+            if (kind == 1) prop_mark(cxp, cyp, ux, uy, feat);
+            else if (kind == 2) heli_mark(cxp, cyp, ux, uy, feat);
+            else if (feat) it.filled_triangle(tx, ty, bx + nx, by + ny, bx - nx, by - ny, ink);
+            else {
+              it.line(tx, ty, bx + nx, by + ny, ink);
+              it.line(bx + nx, by + ny, bx - nx, by - ny, ink);
+              it.line(bx - nx, by - ny, tx, ty, ink);
+            }
+            if (mil) {
+              // Drawn twice, 1 px apart: 22 and 21 px to the corners for the featured plane, 15 and 14 for the others
+              for (int e = feat ? 22 : 15, k2 = 0; k2 < 2; k2++, e--) {
+                it.line(cxp, cyp - e, cxp + e, cyp, ink);
+                it.line(cxp + e, cyp, cxp, cyp + e, ink);
+                it.line(cxp, cyp + e, cxp - e, cyp, ink);
+                it.line(cxp - e, cyp, cxp, cyp - e, ink);
+              }
+            }
             if (feat) {
-              it.filled_triangle(tx, ty, bx + nx, by + ny, bx - nx, by - ny, ink);
               // Label beside the arrow, square to its track, so it covers neither the trail nor the line ahead.
               // Bold: the flight is primary information and 1 dot strokes thin out across the ring lines.
               int w = text_w(id(feat_flight), id(f_small_bold));
               float qx = -uy, qy = ux;
               bool left = qx < 0;
-              int lx = (int) (px + qx * 20) + (left ? -2 : 2);
-              if (left && lx - w < cx - R + 4) { left = false; lx = (int) (px - qx * 20) + 2; }
-              if (!left && lx + w > cx + R - 4) { left = true; lx = (int) (px - qx * 20) - 2; }
-              int ly = std::max(cy - R, std::min((int) (py + qy * 20) - 11, cy + R - 22));
+              // A framed plane's label stands 30 px from it in place of 20, and keeps clear of the frame's box
+              const float off = mil ? 30.0f : 20.0f;
+              const int keep = mil ? 23 : 14;
+              int lx = (int) (px + qx * off) + (left ? -2 : 2);
+              if (left && lx - w < cx - R + 4) { left = false; lx = (int) (px - qx * off) + 2; }
+              if (!left && lx + w > cx + R - 4) { left = true; lx = (int) (px - qx * off) - 2; }
+              int ly = std::max(cy - R, std::min((int) (py + qy * off) - 11, cy + R - 22));
               // Near the edge that spot can sit on N, E, S, W or the range text. Then try the other side of the
               // arrow, then a little lower or higher, and take the first spot that is clear of all of them.
               auto box_at = [&](bool lf, int x, int y) -> std::array<int, 4> {
@@ -2003,11 +2143,11 @@ display:
                 for (auto &k : keep_out)
                   if (b[0] < k[0] + k[2] + 2 && k[0] - 2 < b[0] + b[2] && b[1] < k[1] + k[3] + 2 && k[1] - 2 < b[1] + b[3]) return false;
                 // Not on the arrow itself
-                if (b[0] < px + 14 && px - 14 < b[0] + b[2] && b[1] < py + 14 && py - 14 < b[1] + b[3]) return false;
+                if (b[0] < px + keep && px - keep < b[0] + b[2] && b[1] < py + keep && py - keep < b[1] + b[3]) return false;
                 return true;
               };
               if (!clear(box_at(left, lx, ly))) {
-                const int other_lx = left ? (int) (px + 18) : (int) (px - 18);
+                const int other_lx = left ? (int) (px + off - 2) : (int) (px - off + 2);
                 const int sides[2][2] = {{(int) left, lx}, {(int) !left, other_lx}};
                 const int dys[] = {0, 26, -26, 52, -52};
                 bool found = false;
@@ -2022,10 +2162,6 @@ display:
               int rx = left ? lx - w - 4 : lx - 4;
               it.filled_rectangle(rx, ly, w + 8, 22, paper);
               it.print(lx, ly, id(f_small_bold), ink, left ? TextAlign::TOP_RIGHT : TextAlign::TOP_LEFT, id(feat_flight).c_str());
-            } else {
-              it.line(tx, ty, bx + nx, by + ny, ink);
-              it.line(bx + nx, by + ny, bx - nx, by - ny, ink);
-              it.line(bx - nx, by - ny, tx, ty, ink);
             }
           }
         }
@@ -2268,8 +2404,18 @@ display:
       // The logo row of the combined block for a given plane: logo, flight and route (or the airline name, then
       // flight and route); no route known: the type stands where the route would
       auto id_row = [&](int y, int x1, const std::string &cs, const std::string &flight, const std::string &type,
-                        const std::vector<std::string> &rp) {
+                        const std::vector<std::string> &rp, const std::string &desc, const std::string &reg, bool mil) {
         const int w = x1 - 16;
+        if (!airline_known(cs, rp)) {
+          // No airline (layout spec 12.3): the description as the name, then flight (or registration) and type, the
+          // MILITARY tag at the right end of line 2 and line 2 cut 12 px before it
+          const std::string title = desc.empty() ? flight : desc;
+          font::Font *tf = text_w(title, id(f_mid)) <= w ? id(f_mid) : id(f_small_bold);
+          it.print(16, tf == id(f_mid) ? y - 2 : y + 2, tf, ink, fit(title, tf, w).c_str());
+          const int tw = mil ? mil_tag(x1, y + 32, true) + 12 : 0;
+          it.print(16, y + 30, id(f_mid), ink, fit(line2_of(flight, type, desc, reg), id(f_mid), w - tw).c_str());
+          return;
+        }
         auto route_or_type = [&](int x, int yy, int maxw) {
           if (!rp.empty()) route_small(x, yy, rp[1], rp[3], maxw);
           else it.print(x, yy, id(f_mid), ink, fit(type, id(f_mid), maxw).c_str());
@@ -2301,7 +2447,7 @@ display:
           // no "Last one over" here: the block has room for the identity only.
           it.print(16, y - 2, id(f_mid), ink, "Last plane nearby");
           if (!id(last_seen).empty()) it.print(x1, y - 2, id(f_mid), ink, TextAlign::TOP_RIGHT, id(last_seen).c_str());
-          id_row(y + 38, x1, id(last_callsign), id(last_flight), id(last_type), last_part);
+          id_row(y + 38, x1, id(last_callsign), id(last_flight), id(last_type), last_part, id(last_desc), id(last_reg), id(last_mil));
           return;
         }
         if (id(feat_flight).empty()) {
@@ -2319,7 +2465,7 @@ display:
           if (!l2.empty()) it.print(16, y + 54, id(f_small), ink, fit(l2, id(f_small), w).c_str());
           return;
         }
-        id_row(y, x1, id(feat_callsign), id(feat_flight), id(feat_type), part);
+        id_row(y, x1, id(feat_callsign), id(feat_flight), id(feat_type), part, id(feat_desc), id(feat_reg), id(feat_mil));
         const int bar_dy = portrait ? 62 : 66, bar_h = portrait ? 34 : 40;
         if (id(feat_over)) {
           it.filled_rectangle(16, y + bar_dy, w, bar_h, ink);
@@ -2329,7 +2475,8 @@ display:
           const std::string at = portrait ? when_text(true) : id(feat_over_at).empty() ? when_text(false) : "at " + id(feat_over_at);
           it.print(x1 - 12, y + bar_dy + (bar_h - 20) / 2, id(f_small_bold), paper, TextAlign::TOP_RIGHT, at.c_str());
         } else {
-          std::string facts = id(feat_type);
+          // Without an airline the type already stands on line 2
+          std::string facts = airline_known(id(feat_callsign), part) ? id(feat_type) : std::string();
           for (const char *v : {alt_s, kmh_s, away_s}) facts += (facts.empty() ? "" : ", ") + std::string(v);
           it.print(16, y + (portrait ? 66 : 74), id(f_small), ink, fit(facts, id(f_small), w).c_str());
         }
@@ -2408,12 +2555,27 @@ display:
                                           : "Nothing in the air within " + to_string(range) + " km now";
         it.print(16, y0 + 34, id(f_small), ink, fit(sub, id(f_small), xr - 16).c_str());
         it.line(16, y0 + 68, xr, y0 + 68, ink);
-        plane_head_of(y0 + 88, id(last_callsign), id(last_flight), id(last_type), last_part, false);
+        plane_head_of(y0 + 88, id(last_callsign), id(last_flight), id(last_type), last_part, false, id(last_desc), id(last_reg), id(last_mil));
       };
       if (vw == 0 && !portrait) {
         // ---- planes, landscape ----
         const int dy = pl_over ? 0 : pl_last ? 16 : 48;
-        if (!id(feat_flight).empty()) {
+        if (!id(feat_flight).empty() && !airline_known(id(feat_callsign), part)) {
+          // No airline (layout spec 12.3): the stack is shorter when it has no row under the name, so it starts
+          // lower; the facts follow the row (or the name) directly
+          const bool row = has_row(id(feat_callsign), part, true, id(feat_mil));
+          const int y0 = 16 + dy + (row ? 0 : 32), top = y0 + (row ? 166 : 84);
+          plane_head(y0);
+          it.image(16, top + 21, pick_silhouette(id(feat_type)), ink, paper);
+          stat(168, top, "Height", alt_s, id(f_mid));
+          stat(168, top + 60, "Speed", kmh_s, id(f_mid));
+          stat(168, top + 120, "Away", away_s, id(f_mid));
+          if (pl_over) {
+            it.filled_rectangle(16, 384, 364, 80, ink);
+            it.print(28, 392, id(f_mid), paper, "OVER THE HOUSE");
+            it.print(28, 426, id(f_mid), paper, fit(when_text(true), id(f_mid), 340).c_str());
+          }
+        } else if (!id(feat_flight).empty()) {
           plane_head(16 + dy);
           it.image(16, 219 + dy, pick_silhouette(id(feat_type)), ink, paper);
           stat(168, 198 + dy, "Height", alt_s, id(f_mid));
@@ -2447,7 +2609,21 @@ display:
         range_corner(464, 16);
         it.line(16, 436, 464, 436, ink);
         const int dy = pl_over ? 0 : pl_last ? 6 : 18;
-        if (!id(feat_flight).empty()) {
+        if (!id(feat_flight).empty() && !airline_known(id(feat_callsign), part)) {
+          // No airline (layout spec 12.3): y0 458 with the row under the name, 493 without, for an empty slot
+          const bool row = has_row(id(feat_callsign), part, true, id(feat_mil));
+          const int y0 = (row ? 458 : 493) - (18 - dy), top = y0 + (row ? 166 : 84);
+          plane_head(y0);
+          it.image(16, top - 2, pick_silhouette(id(feat_type)), ink, paper);
+          stat(168, top, "Height", alt_s, id(f_mid));
+          stat(320, top, "Speed", kmh_s, id(f_mid));
+          stat(168, top + 58, "Away", away_s, id(f_mid));
+          if (pl_over) {
+            it.filled_rectangle(16, 728, 448, 42, ink);
+            it.print(28, 732, id(f_mid), paper, "OVER THE HOUSE");
+            it.print(452, 738, id(f_small_bold), paper, TextAlign::TOP_RIGHT, when_text(true).c_str());
+          }
+        } else if (!id(feat_flight).empty()) {
           plane_head(448 + dy);
           it.image(16, 594 + dy, pick_silhouette(id(feat_type)), ink, paper);
           stat(168, 596 + dy, "Height", alt_s, id(f_mid));
@@ -3205,9 +3381,67 @@ script:
                   first = false;
                 };
                 const bool nologo = strcmp("${demo}", "nologo") == 0;
-                add("d0e001", nologo ? "EDW12   " : "SWR123  ", "A333", 5000, 160, 330, -0.8f * R + vA * t, 0);
-                add("d0e002", "AUA15L  ", "E195", 12000, 250, 255, -0.9f * R + vB * t, 0.4f * R);
-                add("d0e003", "SWR8    ", "A320", -1, 0, 0, -0.7f * R, 0);
+                if (id(demo_sky) == 0) {
+                  add("d0e001", nologo ? "EDW12   " : "SWR123  ", "A333", 5000, 160, 330, -0.8f * R + vA * t, 0);
+                  add("d0e002", "AUA15L  ", "E195", 12000, 250, 255, -0.9f * R + vB * t, 0.4f * R);
+                  add("d0e003", "SWR8    ", "A320", -1, 0, 0, -0.7f * R, 0);
+                } else {
+                  // The skies of layout spec 12.5: every kind of mark, a private plane, a helicopter, a military
+                  // aircraft and planes without a type code. Each plane starts at (e, n) metres from the house when
+                  // the sky is chosen and flies on for 6 s, so it has a short trail as in the air, then stays, so a
+                  // picture does not depend on how long a busy machine took to draw it.
+                  struct DP { const char *hex, *flight, *type, *extra; int alt_ft; float gs_kt, trk, e, n; };
+                  static const char *const JET = "";
+                  static const DP jets[] = {
+                      {"d0f101", "DLH4AB", "A320", JET, 21000, 250, 255, 14200, 14450}, {"d0f102", "EZY12", "B738", JET, 15000, 240, 100, -9000, 6500},
+                      {"d0f103", "AUA5", "E195", JET, 9000, 230, 60, -17500, -2500}, {"d0f104", "BAW8", "A21N", JET, 30000, 250, 190, 3000, 19500},
+                      {"d0f105", "UAE87", "B789", JET, 34000, 240, 300, 19500, -7000}, {"d0f106", "SWR88", "CRJ9", JET, 12000, 240, 20, -5500, -18000},
+                      {"d0f107", "EZS9", "A319", JET, 7000, 190, 240, 11500, 3500}};
+                  static const DP swr25 = {"d0f100", "SWR123", "A333", JET, 5000, 160, 333, 3000, -3600};
+                  // PA28, not C172: "C17" (the C-17 transport) in the four engine list also catches C170 to C177, so
+                  // a Cessna 172 gets the heavy silhouette and the jet mark (a fault in the type lists, reported)
+                  static const DP prop1 = {"d0f201", "HBKOL", "PA28", ",\"category\":\"A1\"", 4500, 90, 140, -12500, 13500};
+                  static const DP prop2 = {"d0f202", "BCS3", "DH8D", ",\"category\":\"A2\"", 11000, 100, 80, 5000, -5500};
+                  static const DP heli1 = {"d0f301", "HBZRG", "EC35", ",\"category\":\"A7\"", 2000, 70, 200, -3500, 4500};
+                  static const DP milh = {"d0f302", "SUI21", "NH90", ",\"category\":\"A7\",\"dbFlags\":1", 3000, 80, 45, -14500, -11500};
+                  std::vector<const DP *> sky;
+                  const int k5 = id(range_km) <= 5;
+                  static const DP mix5[] = {
+                      {"d0f100", "SWR123", "A333", JET, 5000, 160, 345, 1000, -1600}, {"d0f201", "HBKOL", "PA28", ",\"category\":\"A1\"", 3500, 90, 110, -2600, 1500},
+                      {"d0f301", "HBZRG", "EC35", ",\"category\":\"A7\"", 2000, 60, 250, 2700, 2700}, {"d0f303", "SUI22", "F5", ",\"category\":\"A3\",\"dbFlags\":1", 9000, 300, 30, -1300, -3300}};
+                  static const DP priv = {"d0f400", "HBEWE", "BE23", ",\"category\":\"A1\",\"r\":\"HB-EWE\",\"desc\":\"BEECH 23 Sundowner\"", 3510, 100, 320, 4200, -2600};
+                  static const DP heli = {"d0f401", "HBZRF", "EC35", ",\"category\":\"A7\",\"r\":\"HB-ZRF\",\"desc\":\"EUROCOPTER EC-135\"", 2100, 113, 200, -3500, 4500};
+                  static const DP gold = {"d0f402", "GOLD74", "B762", ",\"category\":\"A5\",\"dbFlags\":1,\"r\":\"17-46034\",\"desc\":\"Boeing KC-46A Pegasus\"", 24000, 421, 30, -4500, 2600};
+                  static const DP nt1 = {"d0f501", "HBNT1", "", ",\"category\":\"A7\"", 2500, 80, 300, -6000, -9000};
+                  static const DP nt2 = {"d0f502", "HBNT2", "", JET, 6000, 120, 135, 9000, 8000};
+                  const int sk = id(demo_sky);
+                  if (sk == 1 && k5) for (auto &d : mix5) sky.push_back(&d);
+                  else if (sk == 5) { sky = {&swr25, &nt1, &nt2}; }
+                  else {
+                    if (sk == 1) sky.push_back(&swr25);
+                    if (sk == 2) sky.push_back(&priv);
+                    if (sk == 3) sky.push_back(&heli);
+                    if (sk == 4) sky.push_back(&gold);
+                    for (auto &d : jets) sky.push_back(&d);
+                    sky.push_back(&prop1);
+                    if (sk != 2) sky.push_back(&prop2);
+                    if (sk != 3 && sk != 4) sky.push_back(&heli1);
+                    sky.push_back(&milh);
+                  }
+                  const float ts = std::min(6.0f, (millis() - id(demo_sky_ms)) / 1000.0f);
+                  for (auto d : sky) {
+                    const float a = d->trk * M_PI / 180.0f, v = d->gs_kt * 0.5144f;
+                    const float x = d->e + v * ts * sinf(a), y = d->n + v * ts * cosf(a);
+                    if (sqrtf(x * x + y * y) > R) continue;
+                    char buf[384];
+                    snprintf(buf, sizeof(buf),
+                             "%s{\"hex\":\"%s\",\"flight\":\"%s\",%s%s%s\"alt_baro\":%d,\"gs\":%.1f,\"track\":%.1f,\"lat\":%.6f,\"lon\":%.6f,\"seen_pos\":1.0%s}",
+                             first ? "" : ",", d->hex, d->flight, d->type[0] ? "\"t\":\"" : "", d->type, d->type[0] ? "\"," : "",
+                             d->alt_ft, d->gs_kt, d->trk, home_lat + y / m_per_deg, home_lon + x / (m_per_deg * cos_lat), d->extra);
+                    out += buf;
+                    first = false;
+                  }
+                }
                 out += "]}";
                 id(pending_body) = &out;
             - script.execute: parse_planes
@@ -3357,6 +3591,9 @@ script:
           id(last_flight) = id(feat_flight);
           id(last_callsign) = id(feat_callsign);
           id(last_type) = id(feat_type);
+          id(last_desc) = id(feat_desc);
+          id(last_reg) = id(feat_reg);
+          id(last_mil) = id(feat_mil);
           auto rc = id(route_cache).find(id(feat_callsign));
           id(last_route) = rc != id(route_cache).end() ? rc->second : std::string("");
           id(last_seen_ms) = millis();
@@ -3387,7 +3624,14 @@ script:
             std::string hex, flight, callsign, type;
             float x, y, dist, trk, v, cpa, t_cpa;
             int alt_m;
+            uint16_t idx;     // place in the reply, to read the featured plane's description and registration once
+            uint8_t kind;     // radar mark (layout spec 12.1): 0 jet, 1 propeller, 2 helicopter, plus 4 when military
           };
+          int feat = -1;
+          float best = 1e9;
+          bool over = false;
+          std::string fdesc, freg;
+          auto fold = ${fold_ascii};
           std::vector<P> air;
           int ground = 0;
           // Every number and text from the reply is checked here, once, so the drawing only ever sees sane values.
@@ -3408,7 +3652,9 @@ script:
           bool ok = json::parse_json(body, [&](JsonObject root) -> bool {
             JsonArray ac = root["ac"];
             if (ac.isNull()) return true;
+            size_t ai = 0;
             for (JsonObject a : ac) {
+              const size_t my = ai++;
               float lat = num(a["lat"]), lon = num(a["lon"]);
               if (std::isnan(lat) || std::isnan(lon) || lat < -90 || lat > 90 || lon < -180 || lon > 180) continue;
               // A position older than 30 s would put the plane where it no longer is (bad values count as 0 to 3600 s)
@@ -3437,6 +3683,16 @@ script:
               if (p.hex.empty()) p.hex = p.flight;
               p.type = txt(a["t"], 6);
               p.alt_m = (int) lroundf(alt_ft * 0.3048f);
+              p.idx = (uint16_t) std::min<size_t>(my, 65535);
+              // Kind from the type lists; a type in no list (or none) goes by the emitter category: A7 helicopter,
+              // A1 light aircraft (propeller), anything else or nothing the triangle. Military is dbFlags bit 1.
+              int kd = ${kind_of_class}(${type_class}(p.type));
+              if (kd < 0) {
+                const std::string cat = txt(a["category"], 2);
+                kd = cat == "A7" ? 2 : cat == "A1" ? 1 : 0;
+              }
+              const float dbf = num(a["dbFlags"]);
+              p.kind = (uint8_t) (kd + ((!std::isnan(dbf) && dbf >= 0 && dbf < 65536 && ((int) dbf & 1)) ? 4 : 0));
               // Track folded into 0 to 360; speed held to 0 to 1500 kt. No usable track means no speed either.
               float trk = num(a["track"]), gs = num(a["gs"]);
               if (std::isnan(trk)) { trk = 0; gs = NAN; }
@@ -3459,6 +3715,22 @@ script:
               }
               air.push_back(p);
             }
+            // Nearest first, at most 25, and the featured plane chosen here, while the reply is still parsed, so the
+            // description and the registration are read for that one plane only (two short texts, not one per plane)
+            std::sort(air.begin(), air.end(), [](const P &p, const P &q) { return p.dist < q.dist; });
+            if (air.size() > 25) air.resize(25);   // keeps memory and drawing time bounded on busy days
+            // Featured: the closest pass over the house if any, else the nearest plane
+            feat = air.empty() ? -1 : 0;
+            for (size_t i = 0; i < air.size(); i++) {
+              if (air[i].cpa <= over_lim && air[i].cpa < best) { best = air[i].cpa; feat = i; }
+            }
+            over = best <= over_lim;
+            if (feat >= 0) {
+              JsonObject f = ac[air[feat].idx];
+              fdesc = fold(txt(f["desc"], 48));
+              if (fdesc.size() > 40) fdesc.resize(40);
+              freg = fold(txt(f["r"], 12));
+            }
             return true;
           });
           if (!ok) {
@@ -3470,16 +3742,6 @@ script:
           // The http request blocks, so range_km cannot change between the request and this line
           id(data_km) = id(range_km);
 
-          std::sort(air.begin(), air.end(), [](const P &p, const P &q) { return p.dist < q.dist; });
-          if (air.size() > 25) air.resize(25);   // keeps memory and drawing time bounded on busy days
-
-          // Featured: the closest pass over the house if any, else the nearest plane
-          int feat = air.empty() ? -1 : 0;
-          float best = 1e9;
-          for (size_t i = 0; i < air.size(); i++) {
-            if (air[i].cpa <= over_lim && air[i].cpa < best) { best = air[i].cpa; feat = i; }
-          }
-          bool over = best <= over_lim;
 
           // Trails: add this fix, keep the last 8, forget planes that left
           std::map<std::string, std::vector<std::pair<float, float>>> kept;
@@ -3495,7 +3757,7 @@ script:
           id(radar_hex).clear();
           for (size_t i = 0; i < air.size(); i++) {
             auto &p = air[i];
-            id(radar_pts).push_back({p.x, p.y, p.trk, p.v, (int) i == feat ? 1.0f : 0.0f});
+            id(radar_pts).push_back({p.x, p.y, p.trk, p.v, (int) i == feat ? 1.0f : 0.0f, (float) p.kind});
             id(radar_hex).push_back(p.hex);
           }
 
@@ -3513,6 +3775,9 @@ script:
             id(feat_flight) = p.flight;
             id(feat_callsign) = p.callsign;
             id(feat_type) = p.type.empty() ? "-" : p.type;
+            id(feat_desc) = fdesc;
+            id(feat_reg) = freg;
+            id(feat_mil) = (p.kind & 4) != 0;
             id(feat_alt_m) = p.alt_m;
             id(feat_kmh) = (int) lroundf(p.v * 3.6f);
             id(feat_dist_m) = p.dist;
@@ -3539,6 +3804,9 @@ script:
             id(feat_flight) = "";
             id(feat_callsign) = "";
             id(feat_over) = false;
+            id(feat_desc) = "";
+            id(feat_reg) = "";
+            id(feat_mil) = false;
           }
           ESP_LOGI("plane", "%s: %d in the air, %d on the ground", (strcmp("${demo}", "false") != 0) ? "demo" : id(plane_src).c_str(), (int) air.size(), ground);
           // Auto view: air holds only planes in the air inside the radar range (parked ones are counted apart),
@@ -3662,26 +3930,7 @@ script:
 
           // Fold accented letters to plain ones (Zurich with an umlaut -> Zurich), the fonts only hold ASCII.
           // A tab would break the five part split, so it becomes a space.
-          auto fold = [](const std::string &in) -> std::string {
-            static const char *tab =
-                "AAAAAAACEEEEIIIIDNOOOOOxOUUUUYTsaaaaaaaceeeeiiiidnooooo/ouuuuyty"
-                "AaAaAaCcCcCcCcDdDdEeEeEeEeEeGgGgGgGgHhHhIiIiIiIiIiIiJjKkkLlLlLlLlLlNnNnNnnNnOoOoOoOoRrRrRrSsSsSsSsTtTtTtUuUuUuUuUuUuWwYyYZzZzZzs";
-            std::string out;
-            for (size_t i = 0; i < in.size(); i++) {
-              uint8_t c = in[i];
-              if (c < 0x80) { out += c < 0x20 ? ' ' : (char) c; continue; }
-              uint32_t cp = 0; int more = 0;
-              if ((c & 0xE0) == 0xC0) { cp = c & 0x1F; more = 1; }
-              else if ((c & 0xF0) == 0xE0) { cp = c & 0x0F; more = 2; }
-              else if ((c & 0xF8) == 0xF0) { cp = c & 0x07; more = 3; }
-              for (int j = 0; j < more && i + 1 < in.size(); j++) cp = (cp << 6) | (in[++i] & 0x3F);
-              if (cp >= 0xC0 && cp < 0x180) out += tab[cp - 0xC0];
-              else if (cp == 0x2019 || cp == 0x2018) out += '\'';
-              else if (cp == 0x2013 || cp == 0x2014) out += '-';
-              else out += '?';
-            }
-            return out;
-          };
+          auto fold = ${fold_ascii};
           std::string val;
           json::parse_json(body, [&](JsonObject root) -> bool {
             JsonObject fr = root["response"]["flightroute"];
