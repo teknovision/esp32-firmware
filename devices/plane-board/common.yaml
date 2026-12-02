@@ -15,9 +15,13 @@
 # only the values on first boot.
 
 substitutions:
-  place_name: ""   # first-boot default only: no place built in (public firmware), set it on the page
-  home_lat: "0"
-  home_lon: "0"
+  # The fallback place (owner decision 2 Dec 2026): the village centre of Pfaffhausen as Open-Meteo's geocoder gives
+  # it (name, latitude and longitude rounded to 4 decimals). A public village centre, not a house. It is the
+  # first-boot place and the place a board uses while no real one is known (place_ok false): planes and weather work
+  # at once, until a guessed or typed town replaces it. The one place to change it.
+  place_name: "Pfaffhausen"
+  home_lat: "47.3648"
+  home_lon: "8.6238"
   overhead_m: "200"     # first-boot default of "Over the house distance"
   check_every: 30s
   # E-paper wears with each full refresh, so a changed screen waits this long unless something important changed.
@@ -51,15 +55,15 @@ substitutions:
   auto_view_apply: '{ const uint32_t now_ = millis(); if (id(auto_plane_ms) != 0 && now_ - id(auto_plane_ms) >= ${auto_hold_s} * 1000UL) { id(auto_plane_ms) = 0; id(auto_peek) = false; } const int v_ = (id(set_auto).state && id(view_set) != 1 && id(auto_plane_ms) == 0) ? 1 : id(view_set); if (v_ != id(view)) { ESP_LOGI("view", "drawing view %d (chosen %d, auto view %s)", v_, id(view_set), id(set_auto).state ? "on" : "off"); id(view) = v_; } }'
   ink: COLOR_ON
   paper: COLOR_OFF
-  # "true" = the first-boot place above is a real place. The gift build sets "false" and leaves the place empty,
-  # so the board shows the "Choose your place" screen and sends no location anywhere until a place is found.
-  # With no place set, the kit build (plane-board.yaml, guess_place) asks our own Worker once per Wi-Fi connect for
-  # a rough town. The Worker sees the board's internet address like any server does, stores and logs nothing, and
-  # answers with a town and coordinates rounded to 2 decimals; "Find place" overwrites that guess.
-  place_known: "false"   # no place built in, so the board asks for one until it is set
-  # Fetches and redraws run only when all of this holds: battery not empty, not asleep for the night, Wi-Fi set up,
-  # and a real place known (without a place there is nothing sensible to ask the APIs)
-  work_ok: "(id(batt_state) != 2 && !id(night_active) && id(setup_state) < 2 && id(place_ok))"
+  # "true" = the first-boot place above is a real place. "false" here: it is the fallback village, so the board
+  # works with it but keeps looking for its real town. While only the fallback is in use, the kit build
+  # (plane-board.yaml, guess_place) asks our own Worker once per Wi-Fi connect for a rough town. The Worker sees the
+  # board's internet address like any server does, stores and logs nothing, and answers with a town and coordinates
+  # rounded to 2 decimals; "Find place" overwrites that guess.
+  place_known: "false"   # the first-boot place is the fallback, so the board looks for its real town
+  # Fetches and redraws run only when all of this holds: battery not empty, not asleep for the night, Wi-Fi set up.
+  # A missing place no longer stops them: a board without a real place works with the fallback place above.
+  work_ok: "(id(batt_state) != 2 && !id(night_active) && id(setup_state) < 2)"
   # How long the "Wi-Fi joined" screen (setup state 5) stays, in seconds. Its step 3 says "5 minutes": change both.
   wifi_joined_s: "300"
   # Wi-Fi joined right now. No plane, route or weather request starts without it: ESPHome does not hold setup
@@ -107,6 +111,28 @@ esphome:
             ESP_LOGI("setup", "first start after a firmware update: Updating page until the Wi-Fi is up");
             id(fw_new) = true;
           }
+      - lambda: |-
+          // A board from before the fallback place (place_ok false with an empty name, or latitude and longitude
+          // both 0) gets the fallback written once, under the geo_busy guard so no setting change runs. Nothing else
+          // is needed: the data lists are empty at boot and the steps below copy the settings and start the checks.
+          // Last lookup is left as it is. Only that case: a hand-typed point is in flash at once but place_ok only
+          // after the 1 s poll, so after a power cut in between other stored values may be the owner's own, and are
+          // kept. A cut part way through place_forget (plane-board.yaml) heals without this: the Wi-Fi name digest is
+          // saved last (2 s later), so the next connect still sees a new name and runs place_forget again, which
+          // writes the fallback while place_ok is still true. place_ok false reaches flash after the three settings
+          // (they are saved at once, place_ok by the 1 s poll), except when an unsynced place_ok change from the last
+          // minute already holds an earlier slot in the pending list (esp32/preferences.cpp:78-87): then a cut in
+          // the middle of one sync could keep the old point with place_ok false until a guess or a typed place.
+          if (id(place_ok)) return;
+          const bool old_board = id(set_place).state.empty() ||
+                                 (id(set_lat).state == 0.0f && id(set_lon).state == 0.0f);
+          if (!old_board) return;
+          ESP_LOGI("place", "no real place yet: the fallback place is used until a town is guessed or typed");
+          id(geo_busy) = true;
+          id(set_lat).make_call().set_value(${home_lat}f).perform();
+          id(set_lon).make_call().set_value(${home_lon}f).perform();
+          id(set_place).make_call().set_value("${place_name}").perform();
+          id(geo_busy) = false;
       - script.execute: sync_settings
       # Wi-Fi is usually still joining here; then setup_update starts the first checks when it is up
       - if:
@@ -342,7 +368,8 @@ globals:
   - id: btn_woke            # the press that is being handled only woke the board, so it must not also zoom or switch
     type: bool
   # Setup state, fed by the device file through setup_update:
-  # 0 normal, 1 Wi-Fi down for a short while (small note only), 2 Wi-Fi setup screen, 3 choose your place screen,
+  # 0 normal, 1 Wi-Fi down for a short while (small note only), 2 Wi-Fi setup screen, 3 choose your place screen
+  # (only through setup_update's no_place since the fallback place, 2 Dec 2026; the kit passes false),
   # 4 Wi-Fi gone for a long while on a set up board (calm "No Wi-Fi" screen, no code, no password),
   # 5 Wi-Fi just joined through the setup page (code for the settings page, see wifi_joined_pending)
   - id: setup_state
@@ -382,8 +409,10 @@ globals:
     type: uint32_t
     initial_value: "0"
   # True once a real place is known (found by "Find place", typed latitude and longitude, or the kit's place guess).
-  # Kept across reboots.
-  # This, not 0,0 coordinates, decides whether a place is set.
+  # Kept across reboots. False means only the fallback place (substitutions place_name, home_lat, home_lon) is in
+  # use: the board works with it, the page marks it as the fallback, and the kit keeps guessing its town. The kit
+  # sets it false again when it joins a Wi-Fi with a different name (place_forget in plane-board.yaml), which also
+  # writes the fallback over the old place. This, not the coordinates, decides whether a real place is set.
   - id: place_ok
     type: bool
     restore_value: true
@@ -439,6 +468,15 @@ number:
           condition:
             lambda: 'return id(booted) && !id(geo_busy);'
           then:
+            # Typed by hand on a board still on the fallback place: the fallback name would stay on these
+            # coordinates for good, so the place is called "Home" until Find place names it. Written under the
+            # geo_busy guard, so it starts no setting change of its own. Not in setting_changed: a guess or a
+            # Find place can truly return the fallback's name. A second typed number sees "Home" and does nothing.
+            - lambda: |-
+                if (id(place_ok) || id(set_place).state != "${place_name}") return;
+                id(geo_busy) = true;
+                id(set_place).make_call().set_value("Home").perform();
+                id(geo_busy) = false;
             - script.execute: { id: setting_changed, kind: 0 }
   - platform: template
     id: set_lon
@@ -457,6 +495,12 @@ number:
           condition:
             lambda: 'return id(booted) && !id(geo_busy);'
           then:
+            # Same as for "Home latitude" above: a hand-typed point on the fallback place is called "Home"
+            - lambda: |-
+                if (id(place_ok) || id(set_place).state != "${place_name}") return;
+                id(geo_busy) = true;
+                id(set_place).make_call().set_value("Home").perform();
+                id(geo_busy) = false;
             - script.execute: { id: setting_changed, kind: 0 }
   - platform: template
     id: set_over
@@ -1104,6 +1148,7 @@ display:
         return;
       }
       if (id(setup_state) == 3) {
+        // Unreachable in the kit build since the fallback place (no_place is always false there); kept for no_place.
         // ---- Choose your place: a code that opens the board's own settings page ----
         std::string addr = id(setup_qr).rfind("http://", 0) == 0 ? id(setup_qr).substr(7) : id(setup_qr);
         if (!addr.empty() && addr.back() == '/') addr.pop_back();
@@ -2023,7 +2068,7 @@ script:
           auto now = id(sntp_time).now();
           bool want = false;
           // Never sleep without a valid clock, with an empty battery (that screen wins) or during setup
-          if (id(set_night).state && now.is_valid() && id(batt_state) != 2 && id(setup_state) < 2 && id(place_ok)) {
+          if (id(set_night).state && now.is_valid() && id(batt_state) != 2 && id(setup_state) < 2) {
             int m = now.hour * 60 + now.minute;
             int s = id(set_sleep).hour * 60 + id(set_sleep).minute;
             int w = id(set_wake).hour * 60 + id(set_wake).minute;
@@ -2093,9 +2138,11 @@ script:
           // The setup screen whenever the setup hotspot is really up (first setup, saved Wi-Fi gone for
           // wifi_ap_timeout, or a Wi-Fi reset), so the wall says how to join it; it ends as soon as Wi-Fi connects.
           if (!wifi_ok) st = ap_on ? 2 : (long_down && ${nowifi_screen}) ? 4 : 1;
-          else if (!id(place_ok) || no_place) {
+          // A board without a real place works with the fallback place, so only no_place (emulator) picks state 3;
+          // the "Wi-Fi joined" screen then carries the settings page code to a new owner who wants to type the town
+          else if (no_place) {
             st = 3;
-            // No place yet: the place screen wins and carries the same code, so the "Wi-Fi joined" screen is skipped
+            // The place screen wins and carries the same code, so the "Wi-Fi joined" screen is skipped
             if (id(wifi_joined_pending)) ESP_LOGI("setup", "Wi-Fi joined screen skipped: no place yet");
             id(wifi_joined_pending) = false;
           }
@@ -2198,7 +2245,10 @@ script:
             }
             if (id(set_place).has_state()) {
               id(place_name_v) = out;
-              if (id(place_show).state != out) id(place_show).publish_state(out);
+              // Without a real place the setting holds the fallback place: say so on the page, so the owner knows
+              // to type the town
+              const std::string shown = id(place_ok) ? out : out + " (fallback, type your town in Find place)";
+              if (id(place_show).state != shown) id(place_show).publish_state(shown);
             }
           }
           if (id(set_lat).has_state() && !std::isnan(id(set_lat).state)) id(home_lat_v) = id(set_lat).state;
@@ -2209,23 +2259,26 @@ script:
   # A setting changed (web page, button or key): apply it at once.
   # kind: 0 home location, 1 radar range, 2 over the house distance, 3 screen view, 4 weather source, 5 place name,
   # 6 auto view, 7 screen orientation, 8 a key asking for planes while Auto view shows weather (redraws at once but
-  # asks for no weather and keeps the refresh gap, so the peek costs one refresh only)
+  # asks for no weather and keeps the refresh gap, so the peek costs one refresh only), 9 the fallback place was
+  # written over the place (a new Wi-Fi name, place_forget in plane-board.yaml): the same fresh start as 0, but it
+  # leaves place_ok false so the board keeps guessing its town
   - id: setting_changed
     mode: queued
     parameters:
       kind: int
     then:
+      # A home typed or found counts as a real place from now on (kind 9, the fallback place, does not). Set before
+      # sync_settings, which marks the place on the page as the fallback while place_ok is false.
+      - lambda: 'if (kind == 0) id(place_ok) = true;'
       - script.execute: sync_settings
       - lambda: |-
           id(force_redraw) = true;
-          id(planes_dirty) = kind == 0 || kind == 1 || kind == 2;
+          id(planes_dirty) = kind == 0 || kind == 9 || kind == 1 || kind == 2;
           // Auto view may switch to weather at any check, so it keeps the weather fresh too
           bool wx_wanted = id(view) != 0 || id(set_auto).state || (id(wx_seen) != 0 && millis() - id(wx_seen) < 3600000UL);
           bool wx_stale = !id(w_have) || millis() - id(wx_last_try) >= 15 * 60000UL;
-          id(weather_dirty) = wx_wanted && (kind == 0 || kind == 4 || ((kind == 3 || kind == 6) && wx_stale));
-          if (kind == 0) {
-            // A home typed or found counts as a real place from now on (the gift build starts without one)
-            id(place_ok) = true;
+          id(weather_dirty) = wx_wanted && (kind == 0 || kind == 9 || kind == 4 || ((kind == 3 || kind == 6) && wx_stale));
+          if (kind == 0 || kind == 9) {
             // A new home makes every stored position wrong: start the radar and the weather afresh
             id(data_km) = 0;   // the list covers nothing now
             id(radar_pts).clear();
@@ -3403,7 +3456,7 @@ interval:
           then:
             - lambda: 'id(wake_step) = true;'
             - script.execute: redraw_if_changed
-  # No fetching while the battery is empty, at night, during setup or without a place (see work_ok at the top)
+  # No fetching while the battery is empty, at night or during setup (see work_ok at the top)
   - interval: ${check_every}
     then:
       - if:

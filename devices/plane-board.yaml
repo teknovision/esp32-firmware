@@ -7,9 +7,11 @@
 # at the exact second we look. Instead each plane's heading and speed give the closest point it will reach to the house.
 #
 # No secrets in this file. Wi-Fi is entered once through the open "plane-board-setup" hotspot, the place on the
-# web page (http://plane-board.local, section Location). Until a place is set, a build with the heartbeat key asks
-# our own Worker once per Wi-Fi connect for a rough town (guess_place below), as a first guess that "Find place"
-# overwrites. Firmware updates are pulled from GitHub Pages.
+# web page (http://plane-board.local, section Location). Until a real place is set the board uses the fallback
+# village (place_name in plane-board/common.yaml), and a build with the heartbeat key asks our own Worker once per
+# Wi-Fi connect for a rough town (guess_place below), as a first guess that "Find place" overwrites. Joining a Wi-Fi
+# with a different name resets the place to the fallback (place_forget below), so a board moved to another house
+# guesses its town again. Firmware updates are pulled from GitHub Pages.
 # Do NOT rename any entity: stored settings are found by the entity name.
 #
 # The data fetch, maths and drawing live in plane-board/common.yaml (with its images and keys.h). That folder holds
@@ -41,7 +43,7 @@ substitutions:
   # request, because a wait_until that times out still goes on to the next action, core/base_automation.h:535-549
   # in 2026.9.1): booted, Wi-Fi up, no plane, weather, route, place or setting script running, and 3 to 18 s after
   # a plane check (the next 30 s check is then at least 12 s away) or 45 s or more since one (plane checks not
-  # running: night, no place, empty battery).
+  # running: night, setup, empty battery).
   quiet_ok: >-
     (id(booted) && wifi::global_wifi_component->is_connected() &&
     !id(fetch).is_running() && !id(fetch_weather).is_running() && !id(fetch_weather_if_due).is_running() &&
@@ -201,14 +203,18 @@ sensor:
       - script.execute: { id: battery_update, pct: !lambda 'return x;' }
 
 globals:
-  - id: guess_tries         # place guesses sent since boot (guess_place), at most 3
+  - id: guess_tries         # place guesses sent since boot or since a new Wi-Fi name (guess_place), at most 3
     type: int
+    initial_value: "0"
+  - id: wifi_name_new       # digest of the newly joined Wi-Fi name, stored by place_forget once the place is reset
+    type: uint32_t
     initial_value: "0"
 
 script:
   # Wi-Fi reset (KEY1 held 10 s): show the note, let the e-paper finish, forget only the saved Wi-Fi, restart.
-  # With no Wi-Fi saved the next boot opens the setup hotspot at once and shows the setup screen. Place and every
-  # other setting stay (they live under their own keys).
+  # With no Wi-Fi saved the next boot opens the setup hotspot at once and shows the setup screen. Every setting
+  # stays (they live under their own keys), and so does the digest of the last joined Wi-Fi name: saving a network
+  # with the same name keeps the place, a different name resets it to the fallback (place_forget).
   - id: wifi_reset
     mode: single
     then:
@@ -239,8 +245,10 @@ script:
       - logger.log: "Wi-Fi is up: checking for new firmware"
       - update.check: firmware_update
   # Heartbeat: board name plus the last 3 MAC bytes, firmware, uptime, last reset reason, weather and plane misses
-  # in a row, battery, Wi-Fi signal and free RAM. No place, no Wi-Fi name, no IP address (the place guess below is
-  # its own request). Every 30 min and 60 s after the first Wi-Fi connect. The request blocks the main loop for up
+  # in a row, battery, Wi-Fi signal, free RAM and the board's address inside its home network ("ip", owner decision
+  # 2 Dec 2026, so the owner can find the settings page on the status page; the Worker keeps only private and
+  # link-local addresses). No place, no coordinates, no Wi-Fi name, no public internet address (the place guess
+  # below is its own request). Every 30 min and 60 s after the first Wi-Fi connect. The request blocks the main loop for up
   # to the 10 s http timeout, so it waits up to 60 s for hb_window_ok (right after a plane check, or a quiet board,
   # nothing else running, no place guess). The same test runs again right before the request, so a wait that timed
   # out skips this round.
@@ -292,28 +300,52 @@ script:
                     default: rr = "OTHER"; break;
                   }
                   const float b = id(batt_pct);
-                  char body[320];
-                  snprintf(body, sizeof(body),
-                           "{\"id\":\"${name}-%02x%02x%02x\",\"fw\":\"${fw_version}\",\"up_s\":%llu,\"reset\":\"%s\","
-                           "\"wx_fail\":%d,\"pl_fail\":%d,\"batt\":%d,\"rssi\":%d,\"heap\":%u}",
+                  // The board's own IPv4 address on the home Wi-Fi, the same list the setup screen reads
+                  // (get_ip_addresses(): the station address first, then any IPv6 ones). Printed from its four bytes
+                  // with %u, so it can only hold digits and dots, has no leading zeros and is at most 15 characters,
+                  // the form the Worker accepts. No IPv4 (unset, 0.0.0.0 or only IPv6): the field is left out, because
+                  // the Worker refuses the whole report for a malformed one.
+                  char ipf[24] = "";   // ,"ip":"255.255.255.255" is 23 characters
+                  for (auto &a : wifi::global_wifi_component->get_ip_addresses()) {
+                    if (!a.is_set() || !a.is_ip4()) continue;
+                    const esp_ip4_addr_t v4 = a;
+                    // Network byte order: the first byte in memory is the first number (as esp_ip4_addr1())
+                    const uint8_t *o = reinterpret_cast<const uint8_t *>(&v4.addr);
+                    if (o[0] == 0 && o[1] == 0 && o[2] == 0 && o[3] == 0) continue;
+                    const int m = snprintf(ipf, sizeof(ipf), ",\"ip\":\"%u.%u.%u.%u\"", o[0], o[1], o[2], o[3]);
+                    if (m < 0 || m >= (int) sizeof(ipf)) ipf[0] = '\0';
+                    break;
+                  }
+                  // Sized from the format itself plus the widest each value can print: 3 x %02x of a byte 6,
+                  // %llu 20, the reset reason 9 (DEEPSLEEP), 4 x %d 11 each, %u 10, the address part 23. So the text
+                  // always fits; if it ever did not, "{}" goes out (the Worker answers 400) rather than cut-off JSON.
+                  static const char fmt[] =
+                      "{\"id\":\"${name}-%02x%02x%02x\",\"fw\":\"${fw_version}\",\"up_s\":%llu,\"reset\":\"%s\","
+                      "\"wx_fail\":%d,\"pl_fail\":%d,\"batt\":%d,\"rssi\":%d,\"heap\":%u%s}";
+                  char body[sizeof(fmt) + 6 + 20 + 9 + 4 * 11 + 10 + sizeof(ipf)];
+                  const int n = snprintf(body, sizeof(body), fmt,
                            mac[3], mac[4], mac[5], (unsigned long long) (esp_timer_get_time() / 1000000), rr,
                            id(wx_fail), id(fail_count), std::isnan(b) ? -1 : (int) lroundf(b),
                            (int) wifi::global_wifi_component->wifi_rssi(),
-                           (unsigned) heap_caps_get_free_size(MALLOC_CAP_INTERNAL));
-                  return std::string(body);
+                           (unsigned) heap_caps_get_free_size(MALLOC_CAP_INTERNAL), ipf);
+                  if (n < 0 || n >= (int) sizeof(body)) {
+                    ESP_LOGW("heartbeat", "report text did not fit, sent an empty one");
+                    return std::string("{}");
+                  }
+                  return std::string(body, n);
                 on_response:
                   then:
                     - lambda: 'ESP_LOGI("heartbeat", "sent, monitor answered %d", response->status_code);'
                 on_error:
                   then:
                     - logger.log: { level: WARN, tag: heartbeat, format: "no answer from the monitor" }
-  # Place guess for a board with no place yet, so a new board shows its town instead of "Choose your place" until
-  # someone types one into "Find place". Our Worker (where_url) sees the board's internet address like any server
-  # does, stores and logs nothing, and answers with a town and its coordinates rounded to 2 decimals. Only for a
-  # build with the heartbeat key and a where_url, never in a demo build, never once a place is set. One try per
-  # Wi-Fi connect, 20 s after it, at most 3 tries per boot (guess_tries), so a Worker that keeps saying no costs
-  # little. The request blocks the main loop like the heartbeat, so it waits up to 60 s for quiet_ok and tests it
-  # again right before sending.
+  # Place guess for a board with no real place yet, so a new board shows its town instead of the fallback village
+  # until someone types one into "Find place". Our Worker (where_url) sees the board's internet address like any
+  # server does, stores and logs nothing, and answers with a town and its coordinates rounded to 2 decimals. Only for
+  # a build with the heartbeat key and a where_url, never in a demo build, never once a real place is set. One try per
+  # Wi-Fi connect, 20 s after it, at most 3 tries per boot or per new Wi-Fi name (guess_tries, reset by
+  # place_forget), so a Worker that keeps saying no costs little. The request blocks the main loop like the
+  # heartbeat, so it waits up to 60 s for quiet_ok and tests it again right before sending.
   - id: guess_place_soon
     mode: single
     then:
@@ -378,7 +410,7 @@ script:
                                 return true;
                               });
                               // Check the guess fully BEFORE writing anything, as geocode does. 0,0 is refused too:
-                              // it is the "no place" first-boot value, never a town.
+                              // it is what a missing or broken answer looks like, never a town.
                               const bool lat_ok = std::isfinite(lat) && lat >= -90 && lat <= 90;
                               const bool lon_ok = std::isfinite(lon) && lon >= -180 && lon <= 180;
                               if (city.empty() || !lat_ok || !lon_ok || (lat == 0 && lon == 0)) {
@@ -387,10 +419,10 @@ script:
                               }
                               // "Find place" may have been used while the request was out: a typed place always wins
                               if (id(place_ok)) return;
-                              // Same steps as geocode's success path (common.yaml): write all three under the
-                              // geo_busy guard, then one setting change, kind 0. That one change folds the accents
-                              // of the name (sync_settings), sets place_ok, starts the radar and weather afresh,
-                              // refetches and redraws, so screen and page end up as after a "Find place".
+                              // Same steps as geocode's success path (common.yaml): write all three over the fallback
+                              // place under the geo_busy guard, then one setting change, kind 0. That one change folds
+                              // the accents of the name (sync_settings), sets place_ok, starts the radar and weather
+                              // afresh, refetches and redraws, so screen and page end up as after a "Find place".
                               id(geo_busy) = true;
                               id(set_lat).make_call().set_value(lat).perform();
                               id(set_lon).make_call().set_value(lon).perform();
@@ -402,6 +434,49 @@ script:
                       on_error:
                         then:
                           - logger.log: { level: WARN, tag: place, format: "place guess: no answer from the Worker" }
+  # A Wi-Fi with a different name was joined (owner decision 2 Dec 2026): the board was most likely moved to another
+  # house, so its place goes back to the fallback village (place_name, home_lat, home_lon in common.yaml) and it
+  # guesses the town again on the new network. Started by the 2 s interval below on the Wi-Fi connect, before that
+  # same tick starts guess_place_soon. A guessed town or one typed into "Find place" afterwards replaces the fallback
+  # as always (setting_changed kind 0 sets place_ok again).
+  # What it does: place_ok false (planes and weather keep running, now for the fallback, and a "Wi-Fi joined" screen
+  # still shows), the fallback written over the latitude, longitude and name under the geo_busy guard, so the old
+  # house's exact point is no longer stored or on the page, "Last one over" cleared, then one setting change, kind 9:
+  # the same fresh start as a new home (radar, trails and weather cleared, refetch, redraw), without place_ok true.
+  # sync_settings (run by that change) marks the place on the page as the fallback. guess_tries starts again.
+  # A board already without a real place (place_ok false) holds the fallback or a hand-typed "Home": only guess_tries.
+  # Order of the flash writes: the three settings go into the pending preferences at once (template number and text
+  # save on each change), place_ok within 1 s (RestoringGlobalsComponent, polling every 1000 ms,
+  # globals_component.h:29,47,54-60 in 2026.9.1). The new name digest is saved only after that, and all go to flash
+  # in one sync, in that order (esp32/preferences.cpp:228-248). A power cut before the sync loses them, so the next
+  # connect resets the place again; a cut part way leaves the old digest, which only resets it once more (on_boot in
+  # common.yaml names the one rare case this misses). The name digest is never stored before place_ok is false, so
+  # a completed move never keeps the old place.
+  - id: place_forget
+    mode: restart
+    then:
+      - lambda: |-
+          // A new Wi-Fi name gives the guess its 3 tries again, also on a board that was on the fallback already
+          id(guess_tries) = 0;
+          if (!id(place_ok)) return;
+          id(place_ok) = false;
+          id(last_overhead) = "";
+          id(last_over_flight) = "";
+          id(geo_busy) = true;
+          id(set_lat).make_call().set_value(${home_lat}f).perform();
+          id(set_lon).make_call().set_value(${home_lon}f).perform();
+          id(set_place).make_call().set_value("${place_name}").perform();
+          id(geo_busy) = false;
+          id(geo_status).publish_state("New Wi-Fi: place reset to ${place_name}, guessing the town");
+          id(setting_changed).execute(9);
+      - delay: 2s
+      - lambda: |-
+          static ESPPreferenceObject name_pref = global_preferences->make_preference<uint32_t>(fnv1_hash("plane-board wifi name seen"), true);
+          const uint32_t d = id(wifi_name_new);
+          if (d == 0) return;
+          // A failed write would reset the place again at every connect, so say so in the log
+          const bool saved = name_pref.save(&d);
+          if (!global_preferences->sync() || !saved) ESP_LOGW("place", "Wi-Fi name digest not saved");
 
 interval:
   - interval: 20ms
@@ -439,7 +514,45 @@ interval:
             if (due && id(booted)) id(update_check_soon).execute();
             // First heartbeat 60 s after the first connect, so the monitor sees a restart quickly
             if (!ever_up) id(heartbeat_soon).execute();
-            // Place guess 20 s after each connect while no place is set (guess_place tests the rest)
+            // Moved house? (owner decision 2 Dec 2026) A Wi-Fi with a different NAME than the last one joined resets
+            // the place to the fallback (place_forget), so the guess below runs on the new network. Only the name
+            // counts: the same name with a new password is the same house with a new router password, and keeps the
+            // place.
+            // The digest of the last joined name lives in its own NVS preference, so it survives a restart and the
+            // KEY1 Wi-Fi reset (which only blanks the record under 88491487). Checked at every connect, not only
+            // after a hotspot session, so a restart between the save on the setup page and the join changes
+            // nothing: the saved record is what the board joins, and it is compared with the last joined name.
+            // Only digests: the name is not stored or logged, and the copy of the record is wiped.
+            {
+              static ESPPreferenceObject wifi_pref = global_preferences->make_preference<wifi::SavedWifiSettings>(88491487UL, true);
+              static ESPPreferenceObject name_pref = global_preferences->make_preference<uint32_t>(fnv1_hash("plane-board wifi name seen"), true);
+              uint32_t name_now = 0, name_last = 0;
+              {
+                wifi::SavedWifiSettings rec{};
+                if (wifi_pref.load(&rec)) {
+                  rec.ssid[sizeof(rec.ssid) - 1] = '\0';
+                  name_now = fnv1_hash(rec.ssid) | 1;   // never 0, which means "none"
+                }
+                volatile uint8_t *wipe = reinterpret_cast<volatile uint8_t *>(&rec);
+                for (size_t i = 0; i < sizeof(rec); i++) wipe[i] = 0;
+              }
+              if (!name_pref.load(&name_last)) name_last = 0;
+              if (name_now == 0) {
+                // A connected board always has a record, so this is a failed read: change nothing
+                ESP_LOGW("place", "saved Wi-Fi record could not be read; place kept");
+              } else if (name_last == 0) {
+                // First connect with this check (the update that brought it): note the name, keep the place
+                // A failed write only means the name is noted again at the next connect, but say so in the log
+                const bool saved = name_pref.save(&name_now);
+                if (!global_preferences->sync() || !saved) ESP_LOGW("place", "Wi-Fi name digest not saved");
+                else ESP_LOGI("place", "Wi-Fi name noted for the moved-house check; place kept");
+              } else if (name_now != name_last) {
+                ESP_LOGI("place", "joined a Wi-Fi with a different name: place reset to the fallback, the town is guessed again");
+                id(wifi_name_new) = name_now;
+                id(place_forget).execute();
+              }
+            }
+            // Place guess 20 s after each connect while only the fallback place is in use (guess_place tests the rest)
             if (!id(place_ok)) id(guess_place_soon).execute();
             ever_up = true;
           }
