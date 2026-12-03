@@ -625,6 +625,20 @@ globals:
     type: bool
     restore_value: true
     initial_value: "${place_known}"
+  # How the real place came about (3 Dec 2026), read when the kit joins a Wi-Fi with a different name
+  # (plane-board/placerule.h): 1 guessed from the internet address (kind 10 below), 2 typed by the owner ("Find
+  # place", or latitude and longitude typed on the page, kind 0), 0 unknown: a place saved by firmware from before
+  # this, which counts as typed, so a board in the field keeps its town. Kept across reboots; only means something
+  # while place_ok is true. The info screen names it.
+  - id: place_src
+    type: uint8_t
+    restore_value: true
+    initial_value: "0"
+  # The kit joined a Wi-Fi with a different name while a typed place is in use: the place stays, and the next place
+  # guess only says whether the board moved far (placerule.h). Cleared by the answer, or by a place typed meanwhile.
+  - id: place_verify
+    type: bool
+    initial_value: "false"
   # Redraw bookkeeping
   - id: last_drawn
     type: std::string
@@ -656,6 +670,20 @@ globals:
     type: bool
   - id: ota_busy            # a firmware download runs: the "Updating" page shows and nothing draws over it
     type: bool
+  # "About this board" info screen (info_open, 3 Dec 2026): shown while info_on. The device file passes what only it
+  # knows when the screen opens: the board id as the monitor shows it, the Wi-Fi state, name, signal and address.
+  - id: info_on
+    type: bool
+  - id: info_board
+    type: std::string
+  - id: info_wifi           # Wi-Fi joined when the screen opened
+    type: bool
+  - id: info_ssid           # the Wi-Fi name, folded to plain ASCII like the place names
+    type: std::string
+  - id: info_rssi           # signal in dBm
+    type: int
+  - id: info_ip             # the board's address on the home Wi-Fi, empty without one
+    type: std::string
 
 # ---------- settings (the kit's web page shows these; the device files add the page grouping) ----------
 number:
@@ -1419,10 +1447,97 @@ display:
         it.print(cx, cy + 46, id(f_small), ink, TextAlign::TOP_CENTER, "Please plug in the USB cable");
         return;
       }
+      if (id(info_on)) {
+        // ---- About this board (info_open): facts to read out over the phone. A label column and a value column
+        // (values 28 bold, labels and notes 20), a small note after a value when it fits on the row, else under it.
+        // The settings page code beside the facts in landscape, under them in portrait, as on the welcome screen.
+        // A value too wide for 28 bold (a long Wi-Fi name or place) is set in 20 bold, so it can still be read out in
+        // full, on two lines if needed (broken after a space or hyphen that fits, else after the last letter that
+        // fits); only a second line too wide is cut with "..". The board id (18 letters) always fits in 28 bold. ----
+        const int lx = portrait ? 20 : 24, vx = lx + 126, vr = portrait ? W - 20 : 556;
+        it.print(lx, 52, id(f_big), ink, TextAlign::BASELINE_LEFT, "About this board");
+        if (portrait) it.print(lx, 84, id(f_small), ink, TextAlign::BASELINE_LEFT, "Any button closes this page");
+        else it.print(W - 24, 52, id(f_small), ink, TextAlign::BASELINE_RIGHT, "Any button closes this page");
+        const int rule = portrait ? 100 : 68;
+        it.line(lx, rule, W - lx, rule, ink);
+        int y = rule + 40;   // baseline of the first row
+        auto row = [&](const char *label, const std::string &value, const std::string &note) {
+          it.print(lx, y, id(f_small), ink, TextAlign::BASELINE_LEFT, label);
+          const int room = vr - vx;
+          font::Font *vf = text_w(value, id(f_mid)) <= room ? id(f_mid) : id(f_small_bold);
+          std::string v = value;
+          if (text_w(v, vf) > room) {
+            size_t brk = 0;
+            for (size_t i = 1; i < v.size(); i++) {
+              if ((v[i - 1] == ' ' || v[i - 1] == '-') && text_w(v.substr(0, i), vf) <= room) brk = i;
+            }
+            if (brk == 0) {
+              brk = 1;
+              while (brk < v.size() && text_w(v.substr(0, brk + 1), vf) <= room) brk++;
+            }
+            it.print(vx, y, vf, ink, TextAlign::BASELINE_LEFT, v.substr(0, brk).c_str());
+            y += 24;
+            v = fit(v.substr(brk), vf, room);
+          }
+          it.print(vx, y, vf, ink, TextAlign::BASELINE_LEFT, v.c_str());
+          if (!note.empty()) {
+            const int nx = vx + text_w(v, vf) + 12;
+            if (nx + text_w(note, id(f_small)) <= vr) {
+              it.print(nx, y, id(f_small), ink, TextAlign::BASELINE_LEFT, note.c_str());
+            } else {
+              y += 26;
+              it.print(vx, y, id(f_small), ink, TextAlign::BASELINE_LEFT, fit(note, id(f_small), vr - vx).c_str());
+            }
+          }
+          y += 40;
+        };
+        row("Board", id(info_board).empty() ? std::string("-") : id(info_board), "");
+        row("Firmware", "${fw_version}", "");
+        std::string sig;
+        if (id(info_wifi) && id(info_rssi) < 0 && id(info_rssi) > -127) {
+          const int r = id(info_rssi);
+          sig = std::string(r >= -60 ? "strong" : r >= -70 ? "good" : r >= -80 ? "weak" : "very weak") + " signal, " +
+                to_string(r) + " dBm";
+        }
+        row("Wi-Fi", id(info_wifi) ? (id(info_ssid).empty() ? std::string("joined") : id(info_ssid)) : std::string("no Wi-Fi"), sig);
+        row("Address", id(info_ip).empty() ? std::string("no Wi-Fi") : id(info_ip), "");
+        // How the place came about (place_src, kept since 3 Dec 2026; 0 = saved by an older firmware)
+        const char *how = !id(place_ok) ? "fallback, no town set yet" : id(place_src) == 1 ? "guessed from the internet address" :
+                          id(place_src) == 2 ? "typed in" : "set before an update";
+        row("Place", (strcmp("${demo}", "false") != 0) ? std::string("Zurich") : id(place_name_v), how);
+        row("Planes", id(last_good).empty() ? std::string("not yet") : id(last_good), id(last_good).empty() ? "" : "last fetched");
+        row("Weather", id(w_at).empty() ? std::string("not yet") : id(w_at), id(w_at).empty() ? "" : "last fetched");
+        if (!std::isnan(id(batt_pct))) row("Battery", to_string((int) lroundf(id(batt_pct))) + " %", "");
+        // The settings page code (the setup screens' QR code, set to this address by redraw_if_changed)
+        const bool code = !id(info_ip).empty();
+        if (!portrait) {
+          const int bx = 572, bw = W - 24 - bx, by = rule + 12;
+          if (code) qr_box(bx, by, bw);
+          // Without a code its words stand where the code would be
+          int yy = code ? by + bw + 22 : by + bw / 2 - 18;
+          it.print(bx + bw / 2, yy, id(f_small_bold), ink, TextAlign::BASELINE_CENTER, code ? "Settings page" : "No code");
+          for (auto &l : wrap(code ? "Scan with a phone on the same Wi-Fi" : "The settings page needs the Wi-Fi", id(f_small), bw)) {
+            yy += 26;
+            it.print(bx + bw / 2, yy, id(f_small), ink, TextAlign::BASELINE_CENTER, l.c_str());
+          }
+        } else {
+          // Right under the facts, so the page reads as one block; never past the bottom edge
+          const int bw = 220, by = std::min(y - 8, H - 12 - bw), tx = lx + bw + 12;
+          if (code) qr_box(lx - 8, by, bw);
+          int yy = by + 40;
+          it.print(code ? tx : lx, yy, id(f_small_bold), ink, TextAlign::BASELINE_LEFT, code ? "Settings page" : "No code");
+          for (auto &l : wrap(code ? "Scan with a phone on the same Wi-Fi" : "The settings page needs the Wi-Fi", id(f_small), code ? W - 20 - tx : W - 2 * lx)) {
+            yy += 26;
+            it.print(code ? tx : lx, yy, id(f_small), ink, TextAlign::BASELINE_LEFT, l.c_str());
+          }
+        }
+        return;
+      }
       if (id(setup_state) == 2) {
         // ---- Wi-Fi setup: a code that joins the phone to the setup hotspot, the name as text, three steps ----
-        // With a Wi-Fi already saved the hotspot opened because that Wi-Fi was gone for wifi_ap_timeout (or the
-        // first button was held 10 s): say why one would join it.
+        // With a Wi-Fi already saved the hotspot is up only because that Wi-Fi was gone for wifi_ap_timeout, in a
+        // build that sets one above 0 (the KEY1 Wi-Fi reset forgets the saved Wi-Fi first): say why one would join
+        // it. The plane board sets 0s since 3 Dec 2026, so there it opens only with no Wi-Fi saved.
         const std::string pick_text = id(setup_saved) ? "A page opens. Pick the new Wi-Fi and type its password."
                                                       : "A page opens. Pick your Wi-Fi and type its password.";
         const std::string join_text = id(setup_saved) ? "Moved house or new router? Join this Wi-Fi:" : "No camera? Join this Wi-Fi:";
@@ -1498,9 +1613,11 @@ display:
         y += 22;
         // Fixed lines, so no word is left alone on a line. The key is named by what it does, not where it sits:
         // nobody has checked its place on every frame, and the screen turns four ways (owner's lead, 2 Dec 2026).
+        // Only that key resets the Wi-Fi, so the third line names what the right key shows (the Wi-Fi reset's own
+        // screen, "Wi-Fi forgotten") instead of sending the person to other keys (3 Dec 2026).
         it.print(W / 2, y, id(f_small_bold), ink, TextAlign::TOP_CENTER, "New router?");
         it.print(W / 2, y + 28, id(f_small_bold), ink, TextAlign::TOP_CENTER, "Hold the zoom-in key for 10 seconds.");
-        it.print(W / 2, y + 56, id(f_small), ink, TextAlign::TOP_CENTER, "No change? Try the next key.");
+        it.print(W / 2, y + 56, id(f_small), ink, TextAlign::TOP_CENTER, "The screen says Wi-Fi forgotten.");
         it.print(W / 2, y + 84, id(f_small), ink, TextAlign::TOP_CENTER, "Then scan the code that appears.");
         return;
       }
@@ -2783,12 +2900,34 @@ display:
           // Place name top right, in the room the big temperature leaves; 28 bold when it fits there, else 20 bold
           const int tw = text_w(deg(id(w_now)[0]), id(f_temp80));
           const int room = 380 - (120 + tw) - 12;
+          // A name too long for one line in 20 bold goes on two lines (owner, 3 Dec 2026): break after the last space
+          // or hyphen that still fits line 1, else after the last letter that fits; line 2 is cut with ".." if needed.
+          // dy moves "today" and the high/low pair down to make room.
+          const int rw = std::max(room, 60);
+          int dy = 0;
           if (text_w(place, id(f_mid)) <= room) it.print(380, 14, id(f_mid), ink, TextAlign::TOP_RIGHT, place.c_str());
-          else it.print(380, 18, id(f_small_bold), ink, TextAlign::TOP_RIGHT, fit(place, id(f_small_bold), std::max(room, 60)).c_str());
-          it.print(380, 42, id(f_small), ink, TextAlign::TOP_RIGHT, "today");
+          else if (text_w(place, id(f_small_bold)) <= rw) it.print(380, 18, id(f_small_bold), ink, TextAlign::TOP_RIGHT, place.c_str());
+          else {
+            size_t brk = 0, skip = 0;  // line 1 = first brk letters, line 2 starts skip letters later
+            for (size_t i = 0; i + 1 < place.size(); i++) {
+              if (place[i] != ' ' && place[i] != '-') continue;
+              const size_t len = place[i] == ' ' ? i : i + 1;
+              if (len == 0 || text_w(place.substr(0, len), id(f_small_bold)) > rw) break;
+              brk = len; skip = i + 1 - len;
+            }
+            if (brk == 0) {  // no break point that fits: split by letters
+              brk = 1;
+              while (brk < place.size() && text_w(place.substr(0, brk + 1), id(f_small_bold)) <= rw) brk++;
+              skip = 0;
+            }
+            it.print(380, 10, id(f_small_bold), ink, TextAlign::TOP_RIGHT, place.substr(0, brk).c_str());
+            it.print(380, 32, id(f_small_bold), ink, TextAlign::TOP_RIGHT, fit(place.substr(brk + skip), id(f_small_bold), rw).c_str());
+            dy = 16;
+          }
+          it.print(380, 42 + dy, id(f_small), ink, TextAlign::TOP_RIGHT, "today");
           // Frost: "-8° / -12°" in 28 bold would run into a "-10°" temperature, so it drops to 20 bold (spec 1.5.5)
           const std::string pair = deg(id(w_hi)) + " / " + deg(id(w_lo));
-          if (380 - text_w(pair, id(f_mid)) < 120 + tw + 12) it.print(380, 70, id(f_small_bold), ink, TextAlign::TOP_RIGHT, pair.c_str());
+          if (dy > 0 || 380 - text_w(pair, id(f_mid)) < 120 + tw + 12) it.print(380, 70 + dy, id(f_small_bold), ink, TextAlign::TOP_RIGHT, pair.c_str());
           else it.print(380, 64, id(f_mid), ink, TextAlign::TOP_RIGHT, pair.c_str());
           stat(16, 136, "Feels like", deg(id(w_now)[1]), id(f_small_bold));
           stat(130, 136, "Wind", wind_text(true), id(f_small_bold));
@@ -2935,6 +3074,54 @@ script:
       - script.execute: button_pressed
       - lambda: 'id(wifi_joined_pending) = false;'
 
+  # "About this board" (owner request 3 Dec 2026): the facts someone far away reads out to the owner over the phone.
+  # Opened by the device file (the kit: KEY2 held 3 s), which passes what only it knows: the board id written as the
+  # monitor's status page shows it, whether the Wi-Fi is joined, its name, signal and the board's address. The rest is
+  # read when the screen is drawn. Drawn once (e-paper, the times are those of the moment it opened). It closes on any
+  # key press (the device file; that press does nothing else) or by itself after 2 minutes, and then the screen that
+  # belongs there is drawn again (info_close). The setup, place, night and normal screens wait under it; a firmware
+  # download, the Wi-Fi reset note and an empty battery draw over it. The kit's night deep sleep waits while it shows.
+  - id: info_open
+    mode: restart
+    parameters:
+      board: string
+      wifi: bool
+      ssid: string
+      rssi: int
+      ip: string
+    then:
+      - lambda: |-
+          auto fold = ${fold_ascii};
+          id(info_board) = board.substr(0, 40);
+          id(info_wifi) = wifi;
+          id(info_ssid) = wifi ? fold(ssid.substr(0, 32)) : std::string("");
+          id(info_rssi) = rssi;
+          id(info_ip) = wifi ? ip.substr(0, 40) : std::string("");
+          id(info_on) = true;
+          // The morning hold after a deep sleep would keep any picture up, this one too: a key asked for this screen
+          id(hold_night_pic) = false;
+          id(force_redraw) = true;
+          ESP_LOGI("info", "about this board: shown for 2 minutes or until a key is pressed");
+      - script.execute: redraw_if_changed
+      - delay: 120s
+      - script.execute: info_close
+  - id: info_close
+    then:
+      - if:
+          condition:
+            lambda: 'return id(info_on);'
+          then:
+            - lambda: |-
+                id(info_on) = false;
+                // The one QR code is shared with the setup screens: give it back their text (setup_update sets it
+                // only when that text changes)
+                if (!id(setup_qr).empty()) id(qr_setup)->set_value(id(setup_qr));
+                // The panel keeps the info picture: draw what belongs there now, also a once-only screen (night)
+                id(force_redraw) = true;
+                id(night_drawn) = false;
+                ESP_LOGI("info", "about this board closed");
+            - script.execute: redraw_if_changed
+
   # Every press counts as "someone is here": it keeps the board awake for the stay-awake time at night
   - id: button_pressed
     then:
@@ -3021,8 +3208,9 @@ script:
             id(wifi_joined_ms) = 0;
           }
           int st = 0;
-          // The setup screen whenever the setup hotspot is really up (first setup, saved Wi-Fi gone for
-          // wifi_ap_timeout, or a Wi-Fi reset), so the wall says how to join it; it ends as soon as Wi-Fi connects.
+          // The setup screen whenever the setup hotspot is really up (first setup or a Wi-Fi reset; also a saved
+          // Wi-Fi gone for wifi_ap_timeout in a build that sets one above 0, the plane board sets 0s), so the wall
+          // says how to join it; it ends as soon as Wi-Fi connects.
           if (!wifi_ok) st = ap_on ? 2 : (long_down && ${nowifi_screen}) ? 4 : 1;
           // A board without a real place works with the fallback place, so only no_place (emulator) picks state 3;
           // the "Wi-Fi joined" screen then carries the settings page code to a new owner who wants to type the town
@@ -3162,7 +3350,8 @@ script:
   # 6 auto view, 7 screen orientation, 8 a key asking for planes while Auto view shows weather (redraws at once but
   # asks for no weather and keeps the refresh gap, so the peek costs one refresh only), 9 the fallback place was
   # written over the place (a new Wi-Fi name, place_forget in plane-board.yaml): the same fresh start as 0, but it
-  # leaves place_ok false so the board keeps guessing its town
+  # leaves place_ok false so the board keeps guessing its town, 10 the home location from the kit's place guess (as 0,
+  # but noted as guessed, place_src, so a new Wi-Fi name may replace it; 0 notes it as typed)
   - id: setting_changed
     mode: queued
     parameters:
@@ -3170,16 +3359,22 @@ script:
     then:
       # A home typed or found counts as a real place from now on (kind 9, the fallback place, does not). Set before
       # sync_settings, which marks the place on the page as the fallback while place_ok is false.
-      - lambda: 'if (kind == 0) id(place_ok) = true;'
+      - lambda: |-
+          if (kind == 0 || kind == 10) {
+            id(place_ok) = true;
+            id(place_src) = kind == 10 ? 1 : 2;
+            // A place typed or guessed now is the answer: no pending new Wi-Fi comparison may replace it
+            id(place_verify) = false;
+          }
       - script.execute: sync_settings
       - lambda: |-
           id(force_redraw) = true;
-          id(planes_dirty) = kind == 0 || kind == 9 || kind == 1 || kind == 2;
+          id(planes_dirty) = kind == 0 || kind == 10 || kind == 9 || kind == 1 || kind == 2;
           // Auto view may switch to weather at any check, so it keeps the weather fresh too
           bool wx_wanted = id(view) != 0 || id(set_auto).state || (id(wx_seen) != 0 && millis() - id(wx_seen) < 3600000UL);
           bool wx_stale = !id(w_have) || millis() - id(wx_last_try) >= 15 * 60000UL;
-          id(weather_dirty) = wx_wanted && (kind == 0 || kind == 9 || kind == 4 || ((kind == 3 || kind == 6) && wx_stale));
-          if (kind == 0 || kind == 9) {
+          id(weather_dirty) = wx_wanted && (kind == 0 || kind == 10 || kind == 9 || kind == 4 || ((kind == 3 || kind == 6) && wx_stale));
+          if (kind == 0 || kind == 10 || kind == 9) {
             // A new home makes every stored position wrong: start the radar and the weather afresh
             id(data_km) = 0;   // the list covers nothing now
             id(radar_pts).clear();
@@ -3584,8 +3779,9 @@ script:
       - script.wait: lookup_route
       - lambda: |-
           // Snapshot of the featured plane for "Last plane nearby" (layout spec 9.1), at every good check that has
-          // one, after the route lookup so the route is in it when known. The time comes from the same call as the
-          // "Last one over ... at HH:MM" text (libc localtime_r on the clock's Unix time), so both agree on screen.
+          // one, after the route lookup so the route is in it when known. Local time from the clock's own zone rules,
+          // like the "Last one over ... at HH:MM" text, so both agree on screen. Never libc localtime_r: ESPHome sets
+          // no TZ on the ESP32 (only on the host, time/__init__.py:415-418 in 2026.9.1), so it would print UTC.
           if (!id(fetch_ok) || id(feat_flight).empty()) return;
           id(last_flight) = id(feat_flight);
           id(last_callsign) = id(feat_callsign);
@@ -3599,11 +3795,9 @@ script:
           id(last_seen) = "";
           auto now = id(sntp_time).now();
           if (now.is_valid()) {
-            time_t when = now.timestamp;
-            struct tm lt;
-            localtime_r(&when, &lt);
+            // now() is already local (RealTimeClock::now, real_time_clock.cpp:26-38)
             char hhmm[8];
-            snprintf(hhmm, sizeof(hhmm), "%02d:%02d", lt.tm_hour, lt.tm_min);
+            snprintf(hhmm, sizeof(hhmm), "%02d:%02d", now.hour, now.minute);
             id(last_seen) = hhmm;
           }
       - script.execute: redraw_if_changed
@@ -3785,12 +3979,11 @@ script:
             id(feat_over_s) = (int) p.t_cpa;
             id(feat_over_at) = "";
             if (over && now.is_valid()) {
-              // Clock time of the pass, local time
-              time_t when = now.timestamp + (time_t) p.t_cpa;
-              struct tm lt;
-              localtime_r(&when, &lt);
+              // Clock time of the pass, local time by ESPHome's zone rules (from_epoch_local), not libc localtime_r,
+              // which prints UTC on the ESP32 (no TZ set there)
+              const ESPTime lt = ESPTime::from_epoch_local(now.timestamp + (time_t) p.t_cpa);
               char hhmm[8];
-              snprintf(hhmm, sizeof(hhmm), "%02d:%02d", lt.tm_hour, lt.tm_min);
+              snprintf(hhmm, sizeof(hhmm), "%02d:%02d", lt.hour, lt.minute);
               id(feat_over_at) = hhmm;
             }
             // Written once per flight, with the time of the pass, so later checks do not rewrite it
@@ -4027,15 +4220,14 @@ script:
                 }
                 std::string dt, rise, set;
                 for (int i = 0; i < 6; i++) {
-                  time_t d = base + i * 86400;
-                  struct tm lt;
-                  localtime_r(&d, &lt);
+                  // Local dates by ESPHome's zone rules (libc has no TZ on the ESP32), like every time on screen
+                  ESPTime lt = ESPTime::from_epoch_local(base + i * 86400);
                   char b[48];
-                  strftime(b, sizeof(b), "\"%Y-%m-%d\"", &lt);
+                  lt.strftime(b, sizeof(b), "\"%Y-%m-%d\"");
                   dt += (i ? "," : "") + std::string(b);
-                  strftime(b, sizeof(b), "\"%Y-%m-%dT07:42\"", &lt);
+                  lt.strftime(b, sizeof(b), "\"%Y-%m-%dT07:42\"");
                   rise += (i ? "," : "") + std::string(b);
-                  strftime(b, sizeof(b), "\"%Y-%m-%dT16:41\"", &lt);
+                  lt.strftime(b, sizeof(b), "\"%Y-%m-%dT16:41\"");
                   set += (i ? "," : "") + std::string(b);
                 }
                 id(wx_demo_body) = std::string(dry ?
@@ -4421,6 +4613,19 @@ script:
             id(eink).update();
             return;
           }
+          // "About this board" (info_open): drawn once, with its settings page code, until info_close
+          if (id(info_on) && id(batt_state) != 2) {
+            if (id(last_drawn) == "info") return;
+            id(last_drawn) = "info";
+            id(force_redraw) = false;
+            if (id(wake_shown)) id(wake_left) = true;
+            id(wake_shown) = false;
+            // The setup screens share the one QR code; info_close gives it back their text
+            if (!id(info_ip).empty()) id(qr_setup)->set_value("http://" + id(info_ip) + "/");
+            id(last_refresh_ms) = std::max<uint32_t>(millis(), 1);
+            id(eink).update();
+            return;
+          }
           // Battery empty: draw the message once, then leave the screen alone
           if (id(batt_state) == 2) {
             if (id(batt_empty_drawn)) return;
@@ -4493,11 +4698,10 @@ script:
             // Next try as HH:MM, fixed when the try failed (wx_next_ts), so it cannot shift between redraws
             std::string at;
             if (id(wx_next_ts) != 0) {
-              const time_t when = id(wx_next_ts);
-              struct tm lt;
-              localtime_r(&when, &lt);
+              // Local time by ESPHome's zone rules; libc localtime_r would print UTC on the ESP32 (no TZ set there)
+              const ESPTime lt = ESPTime::from_epoch_local((time_t) id(wx_next_ts));
               char hhmm[8];
-              snprintf(hhmm, sizeof(hhmm), "%02d:%02d", lt.tm_hour, lt.tm_min);
+              snprintf(hhmm, sizeof(hhmm), "%02d:%02d", lt.hour, lt.minute);
               at = hhmm;
             }
             if (!(${net_up})) {

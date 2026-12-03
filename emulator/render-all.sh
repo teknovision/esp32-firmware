@@ -12,7 +12,9 @@ start=$(date +%s)
 mkdir -p .esphome
 cc -dynamiclib -o bootclock.dylib bootclock.c
 # Four builds: demo planes and rain, a dry day, an airline without a logo, and no demo data at all (Wi-Fi down).
-# The last keeps nowifi_screen at the kit default (false), so its no-Wi-Fi screens are the kit's.
+# The last sets nowifi_screen to common.yaml's default (false), so after 10 minutes without Wi-Fi it keeps the normal
+# views with their "No Wi-Fi" texts. The plane board itself sets it true (devices/plane-board.yaml, 3 Dec 2026) and
+# then shows the calm "No Wi-Fi" screen instead (scenario nowifi-calm-screen, demo build).
 for b in demo dry nologo nodemo; do
   case $b in demo) args="-s demo true";; nodemo) args="-s demo false -s nowifi_screen false";; *) args="-s demo $b";; esac
   echo "building pb-shots-$b"

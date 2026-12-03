@@ -54,7 +54,7 @@ welcome-no-reset|demo|joined-noreset|10|last|0||Welcome screen with key position
 welcome-no-reset-upside-down|demo|joined-noreset-ud|10|last|0||The same, upside down (rotation 180 and 270)
 welcome-no-key-positions|demo|joined-nokeys|10|last|0||Welcome screen without key positions: no arrows, the keys named in their order
 welcome-long-address|demo|joined-longaddr|10|last|0||Welcome screen with a long address (29 module code): the settings block must not move
-nowifi-calm-screen|demo|nowifi-calm|10|last|0||Calm "No Wi-Fi" screen (only with nowifi_screen true; the kit leaves it false)
+nowifi-calm-screen|demo|nowifi-calm|10|last|0||Calm "No Wi-Fi" screen (only with nowifi_screen true, as the plane board sets it since 3 Dec 2026)
 night-sleeping|demo|night|12|last|0||Night screen, "Sleeping until 05:00"
 battery-empty|demo|battery-empty|12|last|0||Battery empty screen
 wifi-forgotten|demo|wifi-reset|15|last|0||"Wi-Fi forgotten" note after KEY1 held 10 s
@@ -62,3 +62,6 @@ updating-download|demo|updating|15|last|0||"Updating" page during a firmware dow
 updating-first-start|demo|updating-firstboot|40|last|0||"Updating" page on the first start after an update (plane circling, last step)
 waking-up-weather|demo|waking-weather|40|last|0||"Waking up" in the weather view (plane circling, last step)
 waking-up-combined|demo|waking-combined|40|last|0||"Waking up" in the planes and weather view
+about-this-board|demo|info|12|re:^info|0|5|"About this board" (KEY2 held 3 s): board id, firmware, Wi-Fi with signal, address and settings page code, typed place, last fetches, battery
+about-this-board-no-wifi|demo|info-nowifi|12|re:^info|0|5|"About this board" without Wi-Fi: "no Wi-Fi" for the name and address, no code, a guessed place, no battery row
+about-this-board-long-names|nodemo|info-long|12|re:^info|0|5|"About this board" with a 32 letter Wi-Fi name, a weak signal, a long place name and no data yet

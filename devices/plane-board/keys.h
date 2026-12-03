@@ -25,6 +25,10 @@ static uint32_t seen_falls[3] = {0, 0, 0};
 static const uint32_t HOLD_US = 10000000;   // 10 s
 static uint32_t down_since_us = 0;
 static bool hold_fired = false;
+// Hold of KEY2 for 3 s: the "About this board" info screen (3 Dec 2026). Same rules as the KEY1 hold.
+static const uint32_t HOLD2_US = 3000000;   // 3 s
+static uint32_t down2_since_us = 0;
+static bool hold2_fired = false;
 
 static void IRAM_ATTR isr(void *arg) {
   const int i = (int) (intptr_t) arg;
@@ -56,12 +60,16 @@ inline void setup() {
   // every boot, a reboot loop. A Wi-Fi reset needs a fresh press after boot.
   hold_fired = stable_low[0];
   down_since_us = (uint32_t) esp_timer_get_time();
+  // Same for KEY2: a key held at power-up (or the key that woke the board from deep sleep) opens no info screen
+  hold2_fired = stable_low[1];
+  down2_since_us = down_since_us;
   ready = true;
 }
 
-// Called every 20 ms. Returns a bit per key that was pressed since the last call (bits 0 to 2), and bit 3 once
-// per hold when KEY1 has been held down for 10 s. The press itself still fires when the key goes down, so a long
-// hold also zooms in once first (kept: firing zoom on release would make every normal press feel late).
+// Called every 20 ms. Returns a bit per key that was pressed since the last call (bits 0 to 2), bit 3 once per hold
+// when KEY1 has been held down for 10 s, and bit 4 once per hold when KEY2 has been held down for 3 s. The press
+// itself still fires when the key goes down, so a long hold also zooms in (KEY1) or out (KEY2) once first (kept:
+// firing zoom on release would make every normal press feel late).
 // A key is only looked at once it has had no edge for 30 ms (bounce settled). Then: down and not down before =
 // press; up, not down before, but new falling edges = a press and release that happened while the loop was busy.
 // Release (down before, up now) and a held key count nothing.
@@ -76,6 +84,7 @@ inline uint8_t tick() {
     if (low && !stable_low[i]) {
       pressed |= 1 << i;
       if (i == 0) { down_since_us = now; hold_fired = false; }
+      if (i == 1) { down2_since_us = now; hold2_fired = false; }
     } else if (!low && !stable_low[i] && f != seen_falls[i]) {
       pressed |= 1 << i;
     }
@@ -83,6 +92,10 @@ inline uint8_t tick() {
     if (i == 0 && low && stable_low[i] && !hold_fired && (uint32_t) (now - down_since_us) >= HOLD_US) {
       hold_fired = true;
       pressed |= 1 << 3;
+    }
+    if (i == 1 && low && stable_low[i] && !hold2_fired && (uint32_t) (now - down2_since_us) >= HOLD2_US) {
+      hold2_fired = true;
+      pressed |= 1 << 4;
     }
     stable_low[i] = low;
     seen_falls[i] = f;

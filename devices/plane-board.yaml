@@ -10,8 +10,9 @@
 # web page (http://plane-board.local, section Location). Until a real place is set the board uses the fallback
 # village (place_name in plane-board/common.yaml), and a build with the heartbeat key asks our own Worker once per
 # Wi-Fi connect for a rough town (guess_place below), as a first guess that "Find place" overwrites. Joining a Wi-Fi
-# with a different name resets the place to the fallback (place_forget below), so a board moved to another house
-# guesses its town again. Firmware updates are pulled from GitHub Pages.
+# with a different name resets a guessed place to the fallback (place_forget below), so a board moved to another house
+# guesses its town again; a typed place stays unless the new guess lies more than 50 km away (plane-board/placerule.h).
+# Firmware updates are pulled from GitHub Pages.
 # Do NOT rename any entity: stored settings are found by the entity name.
 #
 # The data fetch, maths and drawing live in plane-board/common.yaml (with its images and keys.h). That folder holds
@@ -27,6 +28,15 @@ substitutions:
   # package's none / 15dB, which suit a USB-powered device.
   wifi_power_save_mode: light
   wifi_output_power: 20dB
+  # Setup hotspot only on purpose (3 Dec 2026, for boards in homes the owner cannot reach): 0 = it never opens by
+  # itself while a Wi-Fi is saved, because the Wi-Fi component starts the fallback hotspot only for a timeout above
+  # 0 (wifi_component.cpp:880-883 in 2026.9.1). With no Wi-Fi saved it still opens at once (:735-746), so first
+  # setup and the KEY1 10 s Wi-Fi reset (wifi_reset below) work as before. A lost Wi-Fi does not restart the board
+  # either: with a hotspot configured the Wi-Fi component never reboots for it (:907-921).
+  wifi_ap_timeout: 0s
+  # After 10 min without Wi-Fi the screen says how to set it up again (hold the zoom-in key for 10 seconds, setup
+  # state 4 in plane-board/common.yaml) instead of a hotspot that no longer comes by itself.
+  nowifi_screen: "true"
   display_platform: waveshare_epaper
   # Full e-paper refresh at most every 180 s (Waveshare's advice for this panel), except for a new plane,
   # the OVER banner starting or ending, or a button press.
@@ -68,7 +78,8 @@ substitutions:
   # Night deep sleep may start: every rule that keeps a sleeping board safe and reachable (README, "Night sleep").
   # Both switches on, not a demo build, the night screen really on the panel, a valid clock, no update installing,
   # no setup hotspot or setup screen and a Wi-Fi saved, no Wi-Fi reset, no key held now or at start, battery not
-  # empty, no plane fetch, setting change or place work running. Tested every 5 s and again right before sleeping.
+  # empty, no plane fetch, setting change or place work running, no info screen up (KEY2 held 3 s, at most 2 minutes).
+  # Tested every 5 s and again right before sleeping.
   # The clock must be inside the night window right now: night_active is only refreshed every 30 s by night_check,
   # so it alone could still say "night" in the first seconds after "Wake at".
   # Update check: after any start that was not a deep-sleep wake (wake_kind 0 or 3) the board stays awake 5 minutes
@@ -79,8 +90,11 @@ substitutions:
   # UNKNOWN on every start (update_entity.h:53) and leaves it only when a check ends (http_request_update.cpp:200-240).
   # A "check now" from the monitor (check_asked_ms, heartbeat below) holds the sleep for 120 s, so a check asked for
   # by the pre-sleep report runs, and an update it finds installs (INSTALLING) before any sleep.
+  # Firmware guard (plane-board/fwguard.h): no sleep while a new firmware is on trial (a deep-sleep wake is a restart,
+  # which would send it back to the previous one) or while an install is asked for or about to start.
   night_sleep_ok: >-
-    (id(booted) && id(set_night_sleep).state && id(set_night).state && strcmp("${demo}", "false") == 0 &&
+    (id(booted) && plane_fw::sleep_ok() && id(set_night_sleep).state && id(set_night).state && strcmp("${demo}", "false") == 0 &&
+    !id(info_on) &&
     id(night_active) && id(night_drawn) && id(last_drawn) == "night" && id(sntp_time).now().is_valid() &&
     ${night_in_window}(id(sntp_time).now()) &&
     (id(check_asked_ms) == 0 || millis() - id(check_asked_ms) >= 120000UL) &&
@@ -138,6 +152,8 @@ esphome:
   # Relative to this file's folder (ESPHome resolves includes against the config folder).
   includes:
     - plane-board/keys.h
+    - plane-board/fwguard.h
+    - plane-board/placerule.h
   # No on_boot here: it would merge into the common file's on_boot and move its first redraw before the display
   # exists (that crashed twice at boot on 2026-11-30). The keys set themselves up on the first 20 ms tick instead.
 
@@ -197,6 +213,42 @@ ota:
           id(force_redraw) = true;
           id(redraw_if_changed).execute();
 
+# An update that cannot fetch its next update undoes itself (plane-board/fwguard.h, the 1 s interval below). The
+# guard alone confirms a new firmware, so safe_mode must not do it by itself:
+# - boot_is_good_after: safe_mode confirms the running image once this much time has passed (safe_mode.cpp:150-157,
+#   :121-137). Far beyond the guard's 30 min, so it never comes first. On a normal start the guard marks the boot good
+#   at 60 s instead, the old default, so the boot-loop counter works as before.
+# - boot_is_good_on_shutdown false: otherwise any orderly shutdown (deep sleep, the KEY1 Wi-Fi reset's safe_reboot,
+#   the restart after an install) confirms it too (safe_mode.cpp:285-297, application.cpp:270-285). With false, a
+#   restart during a trial sends the board back to the previous firmware (the bootloader aborts an image still
+#   pending, bootloader_utility.c:396-405), which is the safe side. On a confirmed image it changes nothing.
+# OTA rollback itself stays on (enable_ota_rollback defaults to true and needs safe_mode, esp32/__init__.py:1561-1574,
+# :2805-2807: CONFIG_BOOTLOADER_APP_ROLLBACK_ENABLE and USE_OTA_ROLLBACK).
+safe_mode:
+  id: fw_safe_mode
+  boot_is_good_after: 7d
+  boot_is_good_on_shutdown: false
+
+# Update controls off the board's open web page (3 Dec 2026): the page has no login, so anyone on the Wi-Fi could
+# switch updates off. "Firmware version" and "Check for update" stay.
+# - "Firmware": internal, so not listed and not in the live feed (web_server.cpp:624 and the other on_*_update
+#   checks). A POST to /update/Firmware/install still starts an install on an internal entity: the request handler
+#   finds it by name, internal or not, and calls perform() (web_server.cpp:2270-2293, :149-172). It installs only
+#   the release a check found (signed, newer), but bypasses Auto update off and the skipped version, and during a
+#   trial it would confirm the image on trial on its way (ota_backend_esp_idf.cpp:51-56). Known risk
+#   (3 Dec 2026): no clean way to close it without patching ESPHome. A "/" in the name would make it unaddressable
+#   (the URL is decoded, then split at "/", web_server_idf.cpp:316-325 and web_server.cpp:68-140), but ESPHome
+#   2026.9.1 replaces "/" in names with a look-alike character and will refuse it from 2027.7.0.
+# - Its on_update_available from the shared package (install when Auto update is on) is replaced by the guard, which
+#   also skips a version this board went back from and handles the monitor's "install".
+# - "Auto update": removed. Internal would not be enough (web_server.cpp:736-760 switches it by name, internal or
+#   not). The guard keeps the setting under the switch's own flash key, so the saved choice carries over (default
+#   on), and the monitor's heartbeat answer "auto" sets it. The removal is in the switch list at the end of this file.
+update:
+  - id: !extend firmware_update
+    internal: true
+    on_update_available: !remove
+
 time:
   - platform: sntp
     id: sntp_time
@@ -240,6 +292,7 @@ display:
 
 # The three keys on top of the kit (pins from Seeed's ESPHome guide). Pressed = low, so inverted.
 # KEY1 zoom in, KEY2 zoom out, KEY3 next view (planes, weather, planes and weather).
+# KEY2 held 3 s: the "About this board" info screen (any key or 2 minutes closes it).
 # KEY1 held 10 s: Wi-Fi reset (forget the saved Wi-Fi, restart into the setup hotspot). KEY1, not KEY3: KEY3 sits
 # next to the kit's RESET button, which the firmware cannot read anyway.
 # Our own interrupt counter in plane-board/keys.h, so a press made while a fetch blocks the board is not lost
@@ -317,7 +370,9 @@ globals:
 
 script:
   # Wi-Fi reset (KEY1 held 10 s): show the note, let the e-paper finish, forget only the saved Wi-Fi, restart.
-  # With no Wi-Fi saved the next boot opens the setup hotspot at once and shows the setup screen. Every setting
+  # With no Wi-Fi saved the next boot opens the setup hotspot at once and shows the setup screen. A reset in the
+  # first minutes after a firmware update, before the new firmware proved itself, goes back to the previous
+  # firmware (the restart does not confirm it, plane-board/fwguard.h); the Wi-Fi is forgotten all the same. Every setting
   # stays (they live under their own keys), and so does the digest of the last joined Wi-Fi name: saving a network
   # with the same name keeps the place, a different name resets it to the fallback (place_forget).
   - id: wifi_reset
@@ -342,7 +397,7 @@ script:
   # Firmware check when Wi-Fi comes up. The update entity checks at boot only if Wi-Fi is up within 60 s
   # (http_request_update.cpp:36-52 in 2026.9.1: 6 tries 10 s apart), then every 6 h, so a board set up through the
   # hotspot or back from a long outage would wait hours. 15 s later, so it does not overlap the first plane and
-  # weather checks. Auto update decides as always whether to install (pull-update.yaml on_update_available).
+  # weather checks. Auto update decides whether to install (plane_fw in plane-board/fwguard.h on this board).
   - id: update_check_soon
     mode: single
     then:
@@ -440,43 +495,73 @@ script:
                       ESP_LOGI("night", "sleep cancelled while the report waited: normal report, no sleep this round");
                     }
                   }
+                  // Firmware guard (plane-board/fwguard.h, hb_fields): "auto" the Auto update setting (1 on, 0 off),
+                  // "rb" 1 after this board went back from a firmware, with "bad" that version (not installed by
+                  // itself from then on), until another version is installed. The Worker must accept these fields
+                  // first (deploy it before this firmware): an older one answers 400 to any unknown field.
+                  char fwf[48];   // ,"auto":1,"rb":1,"bad":"<16 characters>" is 41 characters (hb_fields caps "bad")
+                  plane_fw::hb_fields(fwf, sizeof(fwf), plane_fw::auto_on(), plane_fw::rec());
                   // Sized from the format itself plus the widest each value can print: 3 x %02x of a byte 6,
                   // %llu 20, the reset reason 9 (DEEPSLEEP), 4 x %d 11 each, %u 10, the address part 23, the sleep
-                  // part 19. So the text always fits; if it ever did not, "{}" goes out (the Worker answers 400)
-                  // rather than cut-off JSON.
+                  // part 19, the firmware guard part 41. sizeof() of each part counts its closing NUL too, so there
+                  // is room to spare. So the text always fits; if it ever did not, "{}" goes out (the Worker answers
+                  // 400) rather than cut-off JSON.
                   static const char fmt[] =
                       "{\"id\":\"${name}-%02x%02x%02x\",\"fw\":\"${fw_version}\",\"up_s\":%llu,\"reset\":\"%s\","
-                      "\"wx_fail\":%d,\"pl_fail\":%d,\"batt\":%d,\"rssi\":%d,\"heap\":%u%s%s}";
-                  char body[sizeof(fmt) + 6 + 20 + 9 + 4 * 11 + 10 + sizeof(ipf) + sizeof(sleepf)];
+                      "\"wx_fail\":%d,\"pl_fail\":%d,\"batt\":%d,\"rssi\":%d,\"heap\":%u%s%s%s}";
+                  char body[sizeof(fmt) + 6 + 20 + 9 + 4 * 11 + 10 + sizeof(ipf) + sizeof(sleepf) + sizeof(fwf)];
                   const int n = snprintf(body, sizeof(body), fmt,
                            mac[3], mac[4], mac[5], (unsigned long long) (esp_timer_get_time() / 1000000), rr,
                            id(wx_fail), id(fail_count), std::isnan(b) ? -1 : (int) lroundf(b),
                            (int) wifi::global_wifi_component->wifi_rssi(),
-                           (unsigned) heap_caps_get_free_size(MALLOC_CAP_INTERNAL), ipf, sleepf);
+                           (unsigned) heap_caps_get_free_size(MALLOC_CAP_INTERNAL), ipf, sleepf, fwf);
                   if (n < 0 || n >= (int) sizeof(body)) {
                     ESP_LOGW("heartbeat", "report text did not fit, sent an empty one");
                     return std::string("{}");
                   }
                   return std::string(body, n);
-                # The monitor answers 200 {"check":1} when the owner pressed "Update now" on its status page, else
-                # 204 or 202 with no body to read. 64 B is plenty and keeps a wrong answer small.
+                # The monitor answers 200 with a small command object when the owner asked for something on its
+                # status page, else 204 or 202 with no body to read. 64 B is plenty and keeps a wrong answer small;
+                # the parser takes at most 60 bytes anyway.
                 capture_response: true
                 max_response_buffer_size: 64B
                 on_response:
                   then:
                     - lambda: 'ESP_LOGI("heartbeat", "sent, monitor answered %d", response->status_code);'
-                    # "Update now": the same firmware check as the "Check for update" button and update_check_soon.
-                    # It only makes the board look; "Auto update" still decides whether it installs, and the board
-                    # still only installs a signed, newer release. Not in a demo build, and not while an install
-                    # runs (a check already running is ignored by update() itself, http_request_update.cpp:76-79).
+                    # An answer here is NOT proof for a new firmware on trial: only a manifest check that ended well is
+                    # (plane_fw::manifest_ok in plane-board/fwguard.h), so a release whose update path is broken but
+                    # whose heartbeat works still goes back. Commands come only with 200, as a JSON object of at most
+                    # 60 bytes holding nothing but these keys, each 0 or 1 (plane_fw::parse_reply; anything else and
+                    # the whole answer is ignored):
+                    # - "check":1 ("Update now"): the same firmware check as the "Check for update" button and
+                    #   update_check_soon. Auto update decides whether it installs.
+                    # - "install":1: that check, and the newest release installs even with Auto update off, even the
+                    #   version this board went back from (the owner's order wins once; the trial still protects).
+                    # - "auto":0 or 1: Auto update off or on, kept across restarts. Written only on a change. Turned on
+                    #   with a release waiting that was not tried in this start: one check at once, which installs it.
+                    # The board still only installs a signed, newer release. Not in a demo build, and no check while an
+                    # install runs (a check already running is ignored by update() itself, http_request_update.cpp:76-79).
                     # check_asked_ms holds the night sleep for 120 s, so this also works on the pre-sleep report.
                     - if:
                         condition:
                           lambda: |-
-                            if (response->status_code != 200 || body != "{\"check\":1}") return false;
+                            if (response->status_code != 200) return false;
+                            plane_fw::Cmd c;
+                            if (!plane_fw::parse_reply(body.data(), body.size(), c)) {
+                              ESP_LOGW("heartbeat", "the monitor's answer is not a known command: ignored");
+                              return false;
+                            }
                             if (strcmp("${demo}", "false") != 0) return false;
+                            if (c.autoset >= 0 && plane_fw::set_auto(c.autoset == 1))
+                              ESP_LOGI("heartbeat", "the monitor turned Auto update %s", c.autoset == 1 ? "on" : "off");
+                            if (!c.check && !c.install) return false;
                             if (id(ota_busy) || id(firmware_update).state == update::UPDATE_STATE_INSTALLING) return false;
-                            ESP_LOGI("heartbeat", "the monitor asked for a firmware check now (Update now)");
+                            if (c.install) {
+                              plane_fw::ask_install();
+                              ESP_LOGI("heartbeat", "the monitor asked to install the newest firmware now");
+                            } else {
+                              ESP_LOGI("heartbeat", "the monitor asked for a firmware check now (Update now)");
+                            }
                             id(check_asked_ms) = std::max<uint32_t>(millis(), 1);
                             return true;
                         then:
@@ -485,7 +570,10 @@ script:
                   then:
                     - logger.log: { level: WARN, tag: heartbeat, format: "no answer from the monitor" }
   # Place guess for a board with no real place yet, so a new board shows its town instead of the fallback village
-  # until someone types one into "Find place". Our Worker (where_url) sees the board's internet address like any
+  # until someone types one into "Find place". Also, once, after a Wi-Fi with a different name was joined while a
+  # typed place is in use (place_verify, see the 2 s interval): then the guess only decides whether the typed place
+  # stays (the guess within 50 km, or no usable guess) or the board moved and the guess replaces it
+  # (plane-board/placerule.h). Our Worker (where_url) sees the board's internet address like any
   # server does, stores and logs nothing, and answers with a town and its coordinates rounded to 2 decimals. Only for
   # a build with the heartbeat key and a where_url, never in a demo build, never once a real place is set. One try per
   # Wi-Fi connect, 20 s after it, at most 3 tries per boot or per new Wi-Fi name (guess_tries, reset by
@@ -503,7 +591,7 @@ script:
           condition:
             lambda: |-
               static const char key[] = "${ hb_key if hb_key is defined else '' }";
-              return !id(place_ok) && key[0] != '\0' && strlen("${where_url}") != 0 &&
+              return (!id(place_ok) || id(place_verify)) && key[0] != '\0' && strlen("${where_url}") != 0 &&
                      strcmp("${demo}", "false") == 0 && id(guess_tries) < 3;
           then:
             - wait_until:
@@ -513,8 +601,9 @@ script:
             - if:
                 condition:
                   lambda: |-
-                    // A place typed during the wait wins; a wait that timed out skips this connect
-                    if (id(place_ok)) return false;
+                    // A place typed during the wait wins (it also clears place_verify); a wait that timed out skips
+                    // this connect
+                    if (id(place_ok) && !id(place_verify)) return false;
                     if (!(${quiet_ok})) {
                       ESP_LOGD("place", "no quiet moment within 60 s, no place guess this time");
                       return false;
@@ -532,7 +621,17 @@ script:
                         then:
                           - lambda: |-
                               const int st = response->status_code;
+                              // A typed place after a new Wi-Fi name (place_verify): any answer settles it; one without
+                              // a usable guess keeps the typed place (plane_place::keep_typed). Only "no answer at all"
+                              // (on_error) leaves it for the next connect, within the 3 tries.
+                              const bool verify = id(place_verify) && id(place_ok);
+                              id(place_verify) = false;
+                              auto kept = [&](const char *why) {
+                                ESP_LOGI("place", "new Wi-Fi: typed place kept (%s)", why);
+                                id(geo_status).publish_state("New Wi-Fi: kept " + id(place_name_v) + " (" + why + ")");
+                              };
                               if (st != 200) {
+                                if (verify) kept("no guess to compare");
                                 if (st == 204) ESP_LOGI("place", "place guess: the Worker has no guess");
                                 else if (st == 401) ESP_LOGW("place", "place guess: the Worker refused the key");
                                 else if (st == 429) ESP_LOGW("place", "place guess: the Worker asked to slow down");
@@ -560,10 +659,34 @@ script:
                               const bool lon_ok = std::isfinite(lon) && lon >= -180 && lon <= 180;
                               if (city.empty() || !lat_ok || !lon_ok || (lat == 0 && lon == 0)) {
                                 ESP_LOGW("place", "place guess: the answer was not a usable place, nothing changed");
+                                if (verify) kept("no guess to compare");
                                 return;
                               }
-                              // "Find place" may have been used while the request was out: a typed place always wins
-                              if (id(place_ok)) return;
+                              if (verify) {
+                                // place_verify is cleared by any place typed while the request was out, so the point
+                                // compared here is still the one the board had when it joined the new Wi-Fi
+                                const double d = plane_place::distance_km(id(set_lat).state, id(set_lon).state, lat, lon);
+                                if (plane_place::keep_typed(id(set_lat).state, id(set_lon).state, true, lat, lon)) {
+                                  char why[48];
+                                  snprintf(why, sizeof(why), "the internet address points %d km away", (int) lround(d));
+                                  kept(why);
+                                  return;
+                                }
+                                // Moved far: the guess replaces the typed place, and what belonged to the old house goes
+                                // with it, as in place_forget (the second weather place, "Last one over", the last plane)
+                                ESP_LOGI("place", "new Wi-Fi: the internet address points %d km from the typed place: moved, using the guess", (int) lround(d));
+                                id(set_place2).make_call().set_value("").perform();
+                                id(set_lat2).make_call().set_value(0.0f).perform();
+                                id(set_lon2).make_call().set_value(0.0f).perform();
+                                if (id(set_place2_on).state) id(set_place2_on).turn_off();
+                                else id(place2_changed).execute();
+                                id(last_overhead) = "";
+                                id(last_flight) = "";
+                                id(last_over_flight) = "";
+                              } else if (id(place_ok)) {
+                                // "Find place" may have been used while the request was out: a typed place always wins
+                                return;
+                              }
                               // Same steps as geocode's success path (common.yaml): write all three over the fallback
                               // place under the geo_busy guard, then one setting change, kind 0. That one change folds
                               // the accents of the name (sync_settings), sets place_ok, starts the radar and weather
@@ -575,15 +698,18 @@ script:
                               id(geo_busy) = false;
                               id(geo_status).publish_state("Guessed from the internet address: " + city +
                                                            ". Type your town in Find place for the exact spot.");
-                              id(setting_changed).execute(0);
+                              // Kind 10: as a new home (kind 0), noted as guessed (place_src), so the next new Wi-Fi name
+                              // may replace it
+                              id(setting_changed).execute(10);
                       on_error:
                         then:
                           - logger.log: { level: WARN, tag: place, format: "place guess: no answer from the Worker" }
   # A Wi-Fi with a different name was joined (owner decision 2 Dec 2026): the board was most likely moved to another
   # house, so its place goes back to the fallback village (place_name, home_lat, home_lon in common.yaml) and it
-  # guesses the town again on the new network. Started by the 2 s interval below on the Wi-Fi connect, before that
-  # same tick starts guess_place_soon. A guessed town or one typed into "Find place" afterwards replaces the fallback
-  # as always (setting_changed kind 0 sets place_ok again).
+  # guesses the town again on the new network. Since 3 Dec 2026 only for a guessed place (or none): a typed one is
+  # kept and checked against the new guess instead (place_verify, plane-board/placerule.h). Started by the 2 s
+  # interval below on the Wi-Fi connect, before that same tick starts guess_place_soon. A guessed town or one typed
+  # into "Find place" afterwards replaces the fallback as always (setting_changed kind 10 or 0 sets place_ok again).
   # What it does: place_ok false (planes and weather keep running, now for the fallback, and a "Wi-Fi joined" screen
   # still shows), the fallback written over the latitude, longitude and name under the geo_busy guard, so the old
   # house's exact point is no longer stored or on the page, "Last one over" cleared, then one setting change, kind 9:
@@ -709,6 +835,17 @@ interval:
           }
           uint8_t p = plane_keys::tick();
           if (!id(booted)) return;   // nothing may draw before the common on_boot (-100) has run
+          // A KEY2 press that only closes the info screen or the welcome screen must not open the info screen 3 s
+          // later through its own hold (bit 4)
+          static bool skip_info_hold = false;
+          if (p & 2) skip_info_hold = id(info_on) || id(setup_state) == 5;
+          // "About this board" showing: a press of any key only closes it (it still counts as someone being here at
+          // night, button_pressed). The 10 s KEY1 hold (bit 3) still resets Wi-Fi.
+          if ((p & 7) && id(info_on)) {
+            id(button_pressed).execute();
+            id(info_close).execute();
+            p &= 8;
+          }
           // "Wi-Fi joined" screen: a press of any key only ends it. The 10 s KEY1 hold (bit 3) still resets Wi-Fi.
           if ((p & 7) && id(setup_state) == 5) {
             id(wifi_joined_dismiss).execute();
@@ -718,10 +855,45 @@ interval:
           if (p & 2) id(zoom_out).execute();
           if (p & 4) id(next_view).execute();
           if ((p & 8) && !id(wifi_reset).is_running()) id(wifi_reset).execute();
+          // KEY2 held 3 s (owner request 3 Dec 2026): "About this board", the facts someone far away reads out over the
+          // phone (info_open in common.yaml). KEY2 because it is free for a hold and sits away from the kit's RESET
+          // button (next to KEY3); its press zooms out once first, as the KEY1 hold zooms in once. Gathered here what
+          // only the kit knows: the board id exactly as the heartbeat sends it (so as the monitor's status page shows
+          // it), the Wi-Fi name and signal, and the address printed from its four bytes like the heartbeat's "ip".
+          if (p & 16) {
+            if (skip_info_hold) {
+              skip_info_hold = false;
+            } else if (!id(wifi_reset).is_running() && !id(wifi_reset_note)) {
+              uint8_t mac[6];
+              get_mac_address_raw(mac);
+              char board[48];
+              snprintf(board, sizeof(board), "${name}-%02x%02x%02x", mac[3], mac[4], mac[5]);
+              const bool up = wifi::global_wifi_component->is_connected();
+              char ssid[wifi::SSID_BUFFER_SIZE] = "";
+              int rssi = 0;
+              std::string ip;
+              if (up) {
+                wifi::global_wifi_component->wifi_ssid_to(ssid);
+                rssi = wifi::global_wifi_component->wifi_rssi();
+                for (auto &a : wifi::global_wifi_component->get_ip_addresses()) {
+                  if (!a.is_set() || !a.is_ip4()) continue;
+                  const esp_ip4_addr_t v4 = a;
+                  const uint8_t *o = reinterpret_cast<const uint8_t *>(&v4.addr);
+                  if (o[0] == 0 && o[1] == 0 && o[2] == 0 && o[3] == 0) continue;
+                  char b[16];
+                  snprintf(b, sizeof(b), "%u.%u.%u.%u", o[0], o[1], o[2], o[3]);
+                  ip = b;
+                  break;
+                }
+              }
+              id(info_open).execute(std::string(board), up, std::string(ssid), rssi, ip);
+            }
+          }
   # Network state for the screen. The Wi-Fi setup screen (QR code for the open hotspot, its name, "no password"
-  # and http://192.168.4.1) shows whenever the hotspot is up: at once on first setup, after a KEY1 Wi-Fi reset, and
-  # on a set up board after its Wi-Fi was gone for wifi_ap_timeout. A set up board whose Wi-Fi is down gets the small "No Wi-Fi" note until the hotspot opens (wifi_ap_timeout,
-  # 10 min), then the full setup screen, so the board can be moved to a new Wi-Fi without a cable (owner, 30 Nov).
+  # and http://192.168.4.1) shows whenever the hotspot is up: at once on first setup and after a KEY1 Wi-Fi reset.
+  # A set up board never opens it by itself (wifi_ap_timeout 0s above): its Wi-Fi down gets the small "No Wi-Fi"
+  # note, after 10 min the calm "No Wi-Fi" screen that says to hold the zoom-in key 10 s (nowifi_screen), so the
+  # board is still moved to a new Wi-Fi without a cable, but only by a person at the board (3 Dec 2026).
   - interval: 2s
     then:
       - lambda: |-
@@ -749,7 +921,8 @@ interval:
               else id(heartbeat_soon).execute();
             }
             // Moved house? (owner decision 2 Dec 2026) A Wi-Fi with a different NAME than the last one joined resets
-            // the place to the fallback (place_forget), so the guess below runs on the new network. Only the name
+            // the place to the fallback (place_forget), so the guess below runs on the new network; a typed place stays
+            // unless that guess is more than 50 km away (3 Dec 2026, placerule.h). Only the name
             // counts: the same name with a new password is the same house with a new router password, and keeps the
             // place.
             // The digest of the last joined name lives in its own NVS preference, so it survives a restart and the
@@ -780,14 +953,25 @@ interval:
                 const bool saved = name_pref.save(&name_now);
                 if (!global_preferences->sync() || !saved) ESP_LOGW("place", "Wi-Fi name digest not saved");
                 else ESP_LOGI("place", "Wi-Fi name noted for the moved-house check; place kept");
+              } else if (name_now != name_last && plane_place::verify_on_new_wifi(id(place_ok), id(place_src))) {
+                // A typed town (3 Dec 2026, plane-board/placerule.h): a new router at the same house must not throw it
+                // away. It stays, with the second weather place and the plane memory; the guess on this network then
+                // only replaces it when it lies more than 50 km away (guess_place). The new name is noted at once, so
+                // a restart before the guess answers keeps the typed place (no guess = keep).
+                ESP_LOGI("place", "joined a Wi-Fi with a different name: typed place kept, the internet address is checked");
+                id(guess_tries) = 0;
+                id(place_verify) = true;
+                const bool saved = name_pref.save(&name_now);
+                if (!global_preferences->sync() || !saved) ESP_LOGW("place", "Wi-Fi name digest not saved");
               } else if (name_now != name_last) {
                 ESP_LOGI("place", "joined a Wi-Fi with a different name: place reset to the fallback, the town is guessed again");
                 id(wifi_name_new) = name_now;
                 id(place_forget).execute();
               }
             }
-            // Place guess 20 s after each connect while only the fallback place is in use (guess_place tests the rest)
-            if (!id(place_ok)) id(guess_place_soon).execute();
+            // Place guess 20 s after each connect while only the fallback place is in use, or while a typed place
+            // waits for its new Wi-Fi check (guess_place tests the rest)
+            if (!id(place_ok) || id(place_verify)) id(guess_place_soon).execute();
             ever_up = true;
           }
           if (!up && was_up) down_ms = std::max<uint32_t>(millis(), 1);
@@ -856,6 +1040,17 @@ interval:
             }
             return std::string("${name}.local");
           no_place: false
+  # Firmware guard (plane-board/fwguard.h): start() once, on the first tick (after boot, so the update entity,
+  # safe_mode and the preferences are set up), then tick() decides each second: confirm a new firmware once a
+  # manifest check ended well, start such a check every 3 min while it has none, go back to the previous one after
+  # 30 min without, and install what a check found when
+  # Auto update or the monitor's "install" asks for it. A lambda interval, not an on_boot, so it cannot change the
+  # priority of common.yaml's on_boot (a merge once crashed the board at boot).
+  - interval: 1s
+    then:
+      - lambda: |-
+          plane_fw::start(id(firmware_update), id(fw_safe_mode));
+          plane_fw::tick();
   - interval: 30min
     then:
       - if:
@@ -948,6 +1143,8 @@ number:
     web_server: { sorting_group_id: grp_night, sorting_weight: 4 }
 
 switch:
+  # "Auto update" off the web page: see update: above. The setting itself lives on in plane-board/fwguard.h.
+  - id: !remove auto_update
   - id: !extend set_night
     web_server: { sorting_group_id: grp_night, sorting_weight: 1 }
   - id: !extend set_auto

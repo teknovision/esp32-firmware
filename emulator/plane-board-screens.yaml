@@ -89,7 +89,7 @@ globals:
       []() {
         const char *e = getenv("PB_SCREEN");
         const std::string sc = e ? e : "planes";
-        return !(sc == "nowifi-note" || sc == "waking-weather" || sc == "waking-combined" || sc == "updating-firstboot" ||
+        return !(sc == "nowifi-note" || sc == "waking-weather" || sc == "waking-combined" || sc == "updating-firstboot" || sc == "info-nowifi" ||
                  sc.rfind("setup-", 0) == 0 || sc == "nowifi-calm" || strcmp("${demo}", "false") == 0);
       }()
   - id: last_snapped
@@ -212,6 +212,23 @@ script:
             - delay: 3s
             - lambda: 'id(ota_busy) = true;'
             - script.execute: redraw_if_changed
+      # "About this board" (the kit opens it with KEY2 held 3 s): opened with made-up facts, the way the kit's key tick
+      # passes them. info: Wi-Fi up, a typed place, a battery reading. info-nowifi: no Wi-Fi, a guessed place, no
+      # battery reading. info-long: the longest Wi-Fi name (32 letters), a weak signal, a long place name, no data yet.
+      - if:
+          condition:
+            lambda: 'return id(scn).rfind("info", 0) == 0;'
+          then:
+            - lambda: |-
+                if (id(scn) == "info-long") id(set_place).make_call().set_value("Llanfairpwllgwyngyllgogerychwyrndrobwll").perform();
+            - delay: 4s
+            - lambda: |-
+                const std::string sc = id(scn);
+                id(place_src) = sc == "info" ? 2 : sc == "info-nowifi" ? 1 : 0;
+                if (sc == "info") id(battery_update).execute(76.0f);
+                if (sc == "info-nowifi") id(info_open).execute(std::string("plane-board-a1b2c3"), false, std::string(""), 0, std::string(""));
+                else if (sc == "info-long") id(info_open).execute(std::string("plane-board-a1b2c3"), true, std::string("Our-Home-Network-Upstairs-5GHz-X"), -83, std::string("192.168.100.254"));
+                else id(info_open).execute(std::string("plane-board-a1b2c3"), true, std::string("MyWiFi"), -58, std::string("192.168.1.57"));
       - if:
           condition:
             lambda: 'return id(scn) == "wifi-reset";'
