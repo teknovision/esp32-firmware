@@ -1,6 +1,8 @@
 # Heartbeat monitor for the boards (see the README, section "Remote monitoring").
-# Secrets, set once with `wrangler secret put`, never in this file: BOARD_KEY (the key the firmware sends) and
-# STATUS_PASSWORD (Basic auth password of /status).
+# Secrets, set once with `wrangler secret put`, never in this file: BOARD_KEY (the key the firmware sends),
+# STATUS_PASSWORD (Basic auth password of /status), and for alert mails ALERT_TO (a verified destination address of
+# the account) and ALERT_FROM (an address on a sending domain onboarded to Cloudflare Email Service). The addresses
+# are secrets only so they stay out of this public repo; without them the cron sends nothing.
 name = "board-heartbeat"
 main = "src/index.js"
 compatibility_date = "2026-11-30"
@@ -21,7 +23,8 @@ id = "48e9c1cbed714e0bb411a8ebd7f51b18"
 
 # Rate limits (developers.cloudflare.com/workers/runtime-apis/bindings/rate-limit/). Counted per Cloudflare
 # location; period must be 10 or 60 s. namespace_id only has to be unique in the account.
-# Per caller IP and per route (/hb, /status, /where each get their own count; the status login cannot be guessed fast)
+# Per caller IP: /hb and /where each have their own count; /status and the five owner buttons share one ("login:"),
+# so the status password gets about 10 guesses a minute per IP in all. Normal owner use (page, press, back) fits in 10.
 [[ratelimits]]
 name = "IP_LIMIT"
 namespace_id = "7301"
@@ -44,3 +47,24 @@ namespace_id = "7303"
   [ratelimits.simple]
   limit = 4
   period = 60
+
+# Alert mails (README, "Alert mails"). The cron runs every 30 minutes, UTC; the free plan allows 5 Cron Triggers per
+# account and 10 ms CPU per run (developers.cloudflare.com/workers/platform/limits/). A run with no state change
+# writes nothing to KV.
+[triggers]
+crons = ["*/30 * * * *"]
+
+[vars]
+# Link put into the alert mails. Public anyway: the same address is in devices/plane-board.yaml (hb_url).
+STATUS_URL = "https://board-heartbeat.mgwmczb9hk.workers.dev/status"
+
+# ---- OPTIONAL, keep this block LAST. Alert mail binding (Cloudflare Email Service). If the account has no Email
+# Service set up yet and a deploy fails because of it, leave out (comment out) the two lines "[[send_email]]" and
+# 'name = "EMAIL"' below: the heartbeat, /status and the buttons work the same, the cron then sends nothing and
+# /status says "alerts off". Workers API: developers.cloudflare.com/email-service/api/send-emails/workers-api/.
+# No destination_address here on purpose: that would put the owner's address into this public repo. On the Workers
+# Free plan the binding can only send to verified destination addresses of the account anyway
+# (developers.cloudflare.com/email-service/platform/pricing/), and the Worker only ever sends to ALERT_TO.
+# Left out on 3 Dec 2026: no Email Service on the account yet, alerts are off.
+# [[send_email]]
+# name = "EMAIL"
