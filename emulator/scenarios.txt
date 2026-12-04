@@ -28,6 +28,7 @@ planes-no-plane-data-nowifi|nodemo|planes|75|last|0|5|Planes view "No plane data
 weather|demo|weather|12|last|0||Weather view, rain day
 weather-dry-day|dry|weather|12|last|120000||Weather view, dry day
 weather-five-days|demo|weather-five|12|last|0||Weather view, Global source: five forecast days with the bare rain percent
+weather-dwd|demo|weather-dwd|12|last|0||Weather view, DWD (Germany) source: its demo answer has five forecast days, like Global
 weather-nowifi-after-10-min|nodemo|weather|8|last|605000||Weather view, "No Wi-Fi" (uptime over 10 min, so not "Waking up")
 weather-auto-plane|demo|weather-auto|25|re:^0.25.SWR123|0|25|Auto view on, "Screen view" on Weather, a plane in range: Planes is drawn (owner rule 3 Dec 2026; 25 km, so no boot frame can match)
 weather-auto-empty-sky|demo|weather-auto|12|last|120000|5|Auto view on, "Screen view" on Weather, empty sky: the weather

@@ -155,6 +155,7 @@ esphome:
     - plane-board/keys.h
     - plane-board/fwguard.h
     - plane-board/placerule.h
+    - plane-board/lang.h
   # No on_boot here: it would merge into the common file's on_boot and move its first redraw before the display
   # exists (that crashed twice at boot on 2026-11-30). The keys set themselves up on the first 20 ms tick instead.
 
@@ -1178,6 +1179,8 @@ select:
     web_server: { sorting_group_id: grp_view, sorting_weight: 1 }
   - id: !extend set_orient
     web_server: { sorting_group_id: grp_view, sorting_weight: 3 }
+  - id: !extend set_lang
+    web_server: { sorting_group_id: grp_view, sorting_weight: 4 }
   - id: !extend set_source
     web_server: { sorting_group_id: grp_weather, sorting_weight: 1 }
   - id: !extend set_plane_every

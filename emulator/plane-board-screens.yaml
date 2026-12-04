@@ -5,7 +5,8 @@
 #
 # Compile-time: -s name <unique build name> -s demo true|dry|nologo|false
 # Run-time (environment of the compiled program, set by run.sh):
-#   PB_SCREEN   scenario (see scenario_apply below), PB_ORIENT landscape|portrait, PB_RANGE 5|10|15|25 (km)
+#   PB_SCREEN   scenario (see scenario_apply below), PB_ORIENT landscape|portrait, PB_RANGE 5|10|15|25 (km),
+#   PB_LANG     en (default) | de: the screen language, set through the "Language" select like the web page does
 #   ESPHOME_SNAPSHOT_DIR  where the BMPs go;  ESPHOME_PREFDIR  a fresh empty folder, so no saved settings leak in
 # No network call is made: demo builds feed made-up planes and weather, and the demo=false build keeps Wi-Fi down.
 
@@ -43,9 +44,15 @@ esphome:
   name: ${name}
   includes:
     - host_shim.h
+    - ../devices/plane-board/lang.h
   on_loop:
     - lambda: |-
         if (id(last_drawn).empty() || id(last_drawn) == id(last_snapped)) return;
+        // German run: a frame drawn before scenario_apply set the language (the boot frame) is English, not kept
+        {
+          const char *lg = getenv("PB_LANG");
+          if (lg != nullptr && std::string(lg) == "de" && pb_lang != 1) return;
+        }
         id(last_snapped) = id(last_drawn);
         char fn[96];
         snprintf(fn, sizeof(fn), "f%03d-t%06u.bmp", id(shot_n)++, (unsigned) millis());
@@ -111,6 +118,11 @@ script:
           const char *o = getenv("PB_ORIENT");
           const std::string sc = id(scn);
           ESP_LOGI("shots", "scenario %s, orientation %s", sc.c_str(), o ? o : "landscape");
+          // Screen language first, so every frame after this is drawn in it
+          {
+            const char *lg = getenv("PB_LANG");
+            if (lg != nullptr && std::string(lg) == "de") id(set_lang).make_call().set_option("Deutsch").perform();
+          }
           // Made-up skies of the aircraft kinds (layout spec 12.5), chosen before the settings below start a plane check
           {
             const int sky = sc.find("-kinds") != std::string::npos ? 1 : sc.find("-private") != std::string::npos ? 2 :
@@ -121,6 +133,7 @@ script:
               id(demo_sky_ms) = millis();
               // The boot check saw the moving demo pair: forget its pass and its snapshot, so only this sky shows
               id(last_overhead) = "";
+              id(last_overhead_at) = "";
               id(last_over_flight) = "";
               id(last_flight) = "";
             }
@@ -151,9 +164,12 @@ script:
           if (sc == "joined-noreset" || sc == "joined-noreset-ud") id(reset_px) = -1;
           // Five forecast days: the Global source, whose demo answer has a sixth day
           if (sc == "weather-five") id(set_source).make_call().set_option("Global").perform();
+          // The DWD source (a board in Germany): its demo answer has the sixth day too
+          if (sc == "weather-dwd") id(set_source).make_call().set_option("DWD (Germany)").perform();
           // Empty sky with a "Last one over" set directly and no last plane: the fallback poster with its slot
           if (sc == "planes-lastover") {
-            id(last_overhead) = "SWR123  A333  at 08:10";
+            id(last_overhead) = "SWR123  A333";
+            id(last_overhead_at) = "08:10";
             id(last_over_flight) = "SWR123";
           }
           // A last plane with no airline code, so no logo and no route was kept: the route row is left out
@@ -206,7 +222,8 @@ script:
                   lambda: 'return id(feat_flight).empty() && !id(last_flight).empty();'
                 timeout: 200s
             - lambda: |-
-                id(last_overhead) = "SWR123  A333  at 08:10";
+                id(last_overhead) = "SWR123  A333";
+                id(last_overhead_at) = "08:10";
                 id(last_over_flight) = "SWR123";
             - script.execute: redraw_if_changed
       - if:
