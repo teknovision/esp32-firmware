@@ -8,7 +8,8 @@
 # Each view works in landscape (800 x 480) and portrait (480 x 800). The "Screen orientation" setting turns the
 # screen at run time (also upside down); the drawing below checks the width and height it gets, never the
 # orientation substitution. Layouts follow mockups/gen.js.
-# "Auto view" on: weather while no plane is in the air inside the radar range, the chosen view while one is.
+# "Auto view" on: weather while no plane is in the air inside the radar range, a planes view while one is (the chosen
+# one, or Planes when "Screen view" is on Weather).
 #
 # Settings (kept across reboots, change at once): place name, home latitude and longitude, radar range, over
 # the house distance, screen view, auto view, screen orientation, weather source. "Find place" looks a name up and fills the first three. The kit shows them on its web page; the substitutions below are
@@ -27,12 +28,16 @@ substitutions:
   # E-paper wears with each full refresh, so a changed screen waits this long unless something important changed.
   # Each device file sets its own value.
   min_refresh_s: "180"
-  # Fast mode: while a plane in the air is inside the innermost radar ring and planes are on screen, planes are
-  # fetched every fast_check_every and the screen may redraw every fast_refresh_s, so a pass shows in more frames.
-  # adsb.fi allows 1 request per second; the adsb.lol fallback keeps its own limits.
+  # Fast mode: while a plane in the air is inside the radar range and planes are on screen, planes are fetched
+  # every fast_check_every and the screen may redraw every fast_refresh_s, so a pass shows in more frames. On every
+  # "Plane checks" setting (owner decision 3 Dec 2026): the slower settings only slow the checks while the sky is
+  # empty. adsb.fi allows 1 request per second; the adsb.lol fallback keeps its own limits.
   fast_check_every: 10s
   fast_refresh_s: "30"
-  # Innermost radar ring in km for the current range. One place for the drawing and the fast mode test.
+  # Seconds added to a plane's position age when it is moved forward along its track (parse_planes), for the time
+  # the fetch and the e-paper refresh take, so the radar shows the plane about where it is when the picture is up.
+  draw_lead_s: "3"
+  # Innermost radar ring in km for the current range, for the drawing.
   ring_step_km: "(id(range_km) <= 5 ? 2.5f : id(range_km) <= 15 ? 5.0f : 10.0f)"
   # Radar radius in pixels, used by the drawing and by the redraw check. Landscape radars sit in the 396 px column
   # right of the hairline, so 192 is their limit. Portrait 200 (layout spec 2 Dec 2026): the ring stays clear of the
@@ -51,11 +56,12 @@ substitutions:
   # refresh. At "30 s (live)" plane checks 120 s (4 checks) rides out a plane missing from up to 3 lists in a row,
   # and weather comes about 2 to 2.5 min after the sky emptied rather than up to 6 min. With slower "Plane checks"
   # the hold is at least two checks plus 10 s (auto_view_apply), so one missed list still costs no refresh:
-  # 1 min 130 s, 2 min 250 s, 5 min 610 s.
+  # 1 min 130 s, 2 min 250 s, 5 min 610 s. The hold counts from the last check that saw a plane: fast mode checks
+  # (every 10 s while a plane is in range) end with the first empty list, so they neither shorten nor lengthen it.
   auto_hold_s: "120"
   # Works out the view to draw (id(view)) from the chosen one (id(view_set)), "Auto view" and the hold above.
   # One statement block, used wherever the chosen view, the plane list or the time can change it.
-  auto_view_apply: '{ const uint32_t now_ = millis(); if (id(auto_plane_ms) != 0 && now_ - id(auto_plane_ms) >= std::max<uint32_t>(${auto_hold_s}, 2 * id(plane_every_s) + 10) * 1000UL) { id(auto_plane_ms) = 0; id(auto_peek) = false; } const int v_ = (id(set_auto).state && id(view_set) != 1 && id(auto_plane_ms) == 0) ? 1 : id(view_set); if (v_ != id(view)) { ESP_LOGI("view", "drawing view %d (chosen %d, auto view %s)", v_, id(view_set), id(set_auto).state ? "on" : "off"); id(view) = v_; } }'
+  auto_view_apply: '{ const uint32_t now_ = millis(); if (id(auto_plane_ms) != 0 && now_ - id(auto_plane_ms) >= std::max<uint32_t>(${auto_hold_s}, 2 * id(plane_every_s) + 10) * 1000UL) { id(auto_plane_ms) = 0; id(auto_peek) = false; } const int v_ = !id(set_auto).state ? id(view_set) : (id(auto_plane_ms) == 0 ? 1 : (id(view_set) == 1 ? 0 : id(view_set))); if (v_ != id(view)) { ESP_LOGI("view", "drawing view %d (chosen %d, auto view %s)", v_, id(view_set), id(set_auto).state ? "on" : "off"); id(view) = v_; } }'
   ink: COLOR_ON
   paper: COLOR_OFF
   # "true" = the first-boot place above is a real place. "false" here: it is the fallback village, so the board
@@ -219,7 +225,7 @@ globals:
   - id: range_km
     type: int
     initial_value: "5"
-  - id: plane_every_s       # seconds between plane checks, from "Plane checks" (sync_settings); 30 = live, with fast mode
+  - id: plane_every_s       # seconds between plane checks with an empty sky, from "Plane checks" (sync_settings)
     type: int
     initial_value: "60"
   - id: check_tick_ms       # millis() when the check tick last started a check, with or without Wi-Fi; 0 = boot
@@ -248,7 +254,7 @@ globals:
   - id: view                # view being drawn: 0 planes, 1 weather, 2 planes and weather (see auto_view_apply)
     type: int
     initial_value: "0"
-  - id: view_set            # view chosen in "Screen view"; differs from view only while Auto view shows weather
+  - id: view_set            # view chosen in "Screen view"; differs from view only while Auto view picks the view
     type: int
     initial_value: "0"
   # Auto view: millis() when a plane in the air was last inside the radar range, or a key asked for planes.
@@ -374,9 +380,14 @@ globals:
   - id: fetch_last_ms       # millis() when the last live plane fetch started, 0 = none yet (keeps the asking polite)
     type: uint32_t
     initial_value: "0"
-  - id: fast_mode           # true = a plane in the air is inside the innermost ring (see fast_check_every at the top)
+  - id: fast_mode           # true = a plane in the air is inside the radar range (see fast_check_every at the top)
     type: bool
     initial_value: "false"
+  # Fast mode checks in a row that found no plane or failed. One is forgiven (an ADS-B gap or one adsb.fi timeout),
+  # so a single missing list does not drop a passing plane back to the "Plane checks" rhythm; the second ends it.
+  - id: fast_miss
+    type: int
+    initial_value: "0"
   - id: fail_why
     type: std::string
   - id: fail_count
@@ -845,7 +856,9 @@ switch:
           then:
             - script.execute: night_check
   # Auto view: weather while no plane is in the air inside the radar range, the chosen "Screen view" while one is
-  # (and for auto_hold_s after). "Screen view" itself is never changed by it. On by default (owner, 30 Nov 2026).
+  # (and for auto_hold_s after), Planes when the chosen view is Weather, so a stray press of the third button never
+  # hides the passing planes (owner, 3 Dec 2026). "Screen view" itself is never changed by it. On by default
+  # (owner, 30 Nov 2026).
   - platform: template
     id: set_auto
     name: "Auto view"
@@ -985,9 +998,9 @@ select:
             lambda: 'return id(booted);'
           then:
             - script.execute: { id: setting_changed, kind: 4 }
-  # How often planes are checked (owner decision 2 Dec 2026: 1 min by default, to spare the battery; 30 s keeps the
-  # old live behaviour with fast mode). The saved value is the option index (template_select.cpp:27-35): only ever
-  # append options, never reorder them.
+  # How often planes are checked while the sky is empty (owner decision 2 Dec 2026: 1 min by default, to spare the
+  # battery). While a plane is in range fast mode checks every fast_check_every on any setting (3 Dec 2026).
+  # The saved value is the option index (template_select.cpp:27-35): only ever append options, never reorder them.
   - platform: template
     id: set_plane_every
     name: "Plane checks"
@@ -1002,13 +1015,9 @@ select:
           condition:
             lambda: 'return id(booted);'
           then:
-            # Not setting_changed: nothing on screen changes, so no e-paper refresh is spent on it
+            # Not setting_changed: nothing on screen changes, so no e-paper refresh is spent on it. Fast mode does
+            # not depend on this setting, so it carries on.
             - script.execute: sync_settings
-            - lambda: |-
-                if (id(fast_mode) && id(plane_every_s) > 30) {
-                  ESP_LOGI("plane", "fast mode off: plane checks are slower than 30 s now");
-                  id(fast_mode) = false;
-                }
 
 text:
   - platform: template
@@ -3043,20 +3052,32 @@ script:
           condition:
             lambda: 'return !id(btn_woke);'
           then:
-            # Auto view is drawing weather over Planes or Planes and weather: show that chosen view for auto_hold_s,
-            # like the zoom keys, and leave "Screen view" alone (advancing it would only pick Weather, unseen).
-            # Otherwise the next view as always.
+            # Auto view on and drawing weather: show the planes view for auto_hold_s, like the zoom keys, and leave
+            # "Screen view" alone (Planes when it is on Weather, see auto_view_apply).
+            # Auto view on and drawing a planes view: switch between Planes and Planes and weather only. It never
+            # picks Weather, which would stop the passing planes from showing.
+            # Auto view off: the next view as always (all three).
             - if:
                 condition:
-                  lambda: 'return id(view) == 1 && id(view_set) != 1;'
+                  lambda: 'return id(set_auto).state && id(view) == 1;'
                 then:
                   - lambda: 'id(auto_plane_ms) = std::max<uint32_t>(millis(), 1); id(auto_peek) = true;'
                   - script.execute: { id: setting_changed, kind: 8 }
                 else:
-                  # From Weather with Auto view on, the next view (Planes and weather) shows for auto_hold_s even
-                  # with an empty sky, so the press is seen
-                  - lambda: 'if (id(set_auto).state && id(view_set) == 1) { id(auto_plane_ms) = std::max<uint32_t>(millis(), 1); id(auto_peek) = true; }'
-                  - select.next: { id: set_view, cycle: true }
+                  - if:
+                      condition:
+                        lambda: 'return id(set_auto).state;'
+                      then:
+                        # A request to see planes, as with the zoom keys: during the hold after the last plane left
+                        # the new view may show empty, instead of the setting change ending the hold with weather.
+                        # Only with an empty sky: with a plane on screen the hold already runs, and a peek would cost
+                        # an extra refresh (the empty view, then the weather) when it leaves.
+                        - lambda: 'if (id(radar_pts).empty()) { id(auto_plane_ms) = std::max<uint32_t>(millis(), 1); id(auto_peek) = true; }'
+                        - select.set_index:
+                            id: set_view
+                            index: !lambda 'return id(view) == 0 ? 2 : 0;'
+                      else:
+                        - select.next: { id: set_view, cycle: true }
   # First button held for 10 s (Wi-Fi reset). The device file clears the saved Wi-Fi and restarts; this only
   # puts the note on the screen first, so the person at the frame sees that the hold worked.
   - id: wifi_reset_show
@@ -3648,7 +3669,7 @@ script:
                   lambda: 'return ${net_up};'
                 then:
                 # Main source: adsb.fi open data (1 request per second allowed, we ask every 30 s to 5 min, set by
-                # "Plane checks"; personal use, cite adsb.fi with a link, see github.com/adsbfi/opendata). adsb.lol allows only 500 a day, so it is only
+                # "Plane checks", and every 10 s in fast mode; personal use, cite adsb.fi with a link, see github.com/adsbfi/opendata). adsb.lol allows only 500 a day, so it is only
                 # the fallback.
                 - lambda: 'id(plane_try_lol) = false;'
                 - http_request.get:
@@ -3757,9 +3778,15 @@ script:
             return;
           }
           id(fail_count)++;
+          // A failed check (also one without Wi-Fi, which asks nothing) counts as a fast mode miss: one is forgiven
           if (id(fast_mode)) {
-            ESP_LOGI("plane", "fast mode off: the plane check failed");
-            id(fast_mode) = false;
+            if (++id(fast_miss) >= 2) {
+              ESP_LOGI("plane", "fast mode off: two plane checks in a row failed or found no plane");
+              id(fast_mode) = false;
+              id(fast_miss) = 0;
+            } else {
+              ESP_LOGI("plane", "fast mode: the plane check failed, one more fast check");
+            }
           }
           std::string since = id(last_good).empty() ? "" : " since " + id(last_good);
           if (id(fail_count) >= 3) {
@@ -3858,6 +3885,22 @@ script:
               // Distances use the exact stored home, not the rounded one sent to the plane service
               p.x = (lon - home_lon) * cos_lat * m_per_deg;  // metres east
               p.y = (lat - home_lat) * m_per_deg;            // metres north
+              // Track folded into 0 to 360; speed held to 0 to 1500 kt. No usable track means no speed either.
+              float trk = num(a["track"]), gs = num(a["gs"]);
+              if (std::isnan(trk)) { trk = 0; gs = NAN; }
+              trk = fmodf(trk, 360.0f);
+              if (trk < 0) trk += 360.0f;
+              p.trk = trk;
+              p.v = std::isnan(gs) ? 0.0f : std::max(0.0f, std::min(gs, 1500.0f)) * 0.5144f;  // knots to m/s
+              const float vx = p.v * sinf(p.trk * M_PI / 180.0f), vy = p.v * cosf(p.trk * M_PI / 180.0f);
+              // Where the plane is now, not where it was (owner, 3 Dec 2026): moved along its track by the position's
+              // age (seen_pos, 0 to 30 s) plus draw_lead_s, before the range test, the pass maths, the trail and the
+              // radar point. Only planes in the air with a usable track and speed; parked ones stay where reported.
+              if (!a["alt_baro"].is<const char *>() && p.v > 0) {
+                const float age = (std::isnan(seen) ? 0.0f : std::max(0.0f, seen)) + ${draw_lead_s};
+                p.x += vx * age;
+                p.y += vy * age;
+              }
               p.dist = sqrtf(p.x * p.x + p.y * p.y);
               if (!std::isfinite(p.dist) || p.dist > range_m) continue;
               // alt_baro is feet, or the text "ground". Only "ground" counts as parked; no height at all is skipped.
@@ -3886,18 +3929,11 @@ script:
               }
               const float dbf = num(a["dbFlags"]);
               p.kind = (uint8_t) (kd + ((!std::isnan(dbf) && dbf >= 0 && dbf < 65536 && ((int) dbf & 1)) ? 4 : 0));
-              // Track folded into 0 to 360; speed held to 0 to 1500 kt. No usable track means no speed either.
-              float trk = num(a["track"]), gs = num(a["gs"]);
-              if (std::isnan(trk)) { trk = 0; gs = NAN; }
-              trk = fmodf(trk, 360.0f);
-              if (trk < 0) trk += 360.0f;
-              p.trk = trk;
-              p.v = std::isnan(gs) ? 0.0f : std::max(0.0f, std::min(gs, 1500.0f)) * 0.5144f;  // knots to m/s
 
-              // Closest point of approach from speed and heading, looking 60 s back and 3 min ahead.
+              // Closest point of approach from speed and heading, looking 60 s back and 3 min ahead, counted from the
+              // moved position above (so from about when the picture is up).
               // A plane moves 3 to 5 km a minute, so a snapshot alone would almost never catch it over the house.
               p.cpa = p.dist; p.t_cpa = 0;
-              float vx = p.v * sinf(p.trk * M_PI / 180.0f), vy = p.v * cosf(p.trk * M_PI / 180.0f);
               float vv = vx * vx + vy * vy;
               if (vv > 1.0f) {
                 p.t_cpa = -(p.x * vx + p.y * vy) / vv;
@@ -3981,7 +4017,8 @@ script:
             if (over && now.is_valid()) {
               // Clock time of the pass, local time by ESPHome's zone rules (from_epoch_local), not libc localtime_r,
               // which prints UTC on the ESP32 (no TZ set there)
-              const ESPTime lt = ESPTime::from_epoch_local(now.timestamp + (time_t) p.t_cpa);
+              // t_cpa counts from the moved position, which is draw_lead_s ahead of this moment
+              const ESPTime lt = ESPTime::from_epoch_local(now.timestamp + (time_t) (p.t_cpa + ${draw_lead_s}));
               char hhmm[8];
               snprintf(hhmm, sizeof(hhmm), "%02d:%02d", lt.hour, lt.minute);
               id(feat_over_at) = hhmm;
@@ -4006,21 +4043,23 @@ script:
           // A real plane takes over from a key peek: once it leaves, the empty planes view is held back again
           if (!air.empty()) { id(auto_plane_ms) = std::max<uint32_t>(millis(), 1); id(auto_peek) = false; }
           ${auto_view_apply}
-          // Fast mode: any plane in the air inside the innermost ring, from the same positions as the radar
+          // Fast mode: any plane in the air inside the radar range (air holds only those), on every "Plane checks"
+          // setting (owner decision 3 Dec 2026). An empty sky ends it and the chosen "Plane checks" rhythm returns,
+          // after one more fast check (fast_miss), so a single list without the plane does not end it.
           {
-            const float ring_m = ${ring_step_km} * 1000.0f;
-            int inside = 0;
-            std::string who;
-            for (auto &p : air) {
-              if (p.dist < ring_m) { if (inside == 0) who = p.flight; inside++; }
+            bool want = !air.empty() && id(view) != 1 && ${work_ok};
+            if (!air.empty()) {
+              id(fast_miss) = 0;
+            } else if (id(fast_mode) && id(view) != 1 && ${work_ok} && ++id(fast_miss) < 2) {
+              ESP_LOGI("plane", "fast mode: no plane in this list, one more fast check");
+              want = true;
             }
-            // Only on "30 s (live)" plane checks: slower settings were chosen to spare the battery
-            const bool want = inside > 0 && id(view) != 1 && ${work_ok} && id(plane_every_s) <= 30;
+            if (!want) id(fast_miss) = 0;
             if (want && !id(fast_mode))
-              ESP_LOGI("plane", "fast mode on: %s%s inside the %.1f km ring", who.c_str(),
-                       inside > 1 ? (" and " + to_string(inside - 1) + " more").c_str() : "", ${ring_step_km});
+              ESP_LOGI("plane", "fast mode on: %s%s inside %d km", air[0].flight.c_str(),
+                       air.size() > 1 ? (" and " + to_string(air.size() - 1) + " more").c_str() : "", id(range_km));
             else if (!want && id(fast_mode))
-              ESP_LOGI("plane", "fast mode off: %s", inside > 0 ? "weather view, slower plane checks or board not working now" : "no plane inside the ring");
+              ESP_LOGI("plane", "fast mode off: %s", !air.empty() ? "weather view or board not working now" : "no plane in range twice in a row");
             id(fast_mode) = want;
           }
           // No data source in the footer (owner, 2026-11-26): the credits are on the settings page
@@ -4684,7 +4723,7 @@ script:
           // Auto view never draws the empty planes view on its own: while the hold runs after the last plane left,
           // the last picture stays (no refresh at all). A forced redraw (a setting, the end of the night) cannot
           // wait for the hold, so it ends the hold and draws the weather. A key peek (auto_peek) may show it empty.
-          if (id(set_auto).state && id(view_set) != 1 && id(view) != 1 && id(radar_pts).empty() && !id(auto_peek)) {
+          if (id(set_auto).state && id(view) != 1 && id(radar_pts).empty() && !id(auto_peek)) {
             if (!id(force_redraw)) return;
             id(auto_plane_ms) = 0;
             ${auto_view_apply}
@@ -4801,8 +4840,9 @@ script:
           bool force = id(force_redraw) || frame;
           if (sig == id(last_drawn) && !force) return;
           uint32_t now = millis();
-          // Fast mode (a plane inside the innermost ring, planes on screen) allows a shorter gap
-          const uint32_t gap_s = (id(fast_mode) && planes_shown) ? ${fast_refresh_s} : ${min_refresh_s};
+          // Fast mode (a plane in the air inside the radar range, planes on screen) allows a shorter gap; not during
+          // its one forgiven check without a plane (radar empty), which keeps the normal gap
+          const uint32_t gap_s = (id(fast_mode) && planes_shown && !id(radar_pts).empty()) ? ${fast_refresh_s} : ${min_refresh_s};
           bool gap_done = id(last_refresh_ms) == 0 || now - id(last_refresh_ms) >= gap_s * 1000UL;
           // Other changes wait for the gap; the next check after it redraws them. Auto view going back to weather
           // counts as urgent (the plane part of urgent changed): the empty planes refresh before it was skipped,
@@ -4864,18 +4904,19 @@ interval:
               return true;
           then:
             - script.execute: fetch
-  # Fast mode: fetch more often while a plane is inside the innermost ring. Ends at once when the view is
-  # weather only, "Plane checks" is slower than 30 s or work stops (night, empty battery, setup); a fetch without a
-  # plane inside ends it too.
+  # Fast mode: fetch more often while a plane in the air is inside the radar range, on every "Plane checks"
+  # setting. Ends at once when the view is weather only or work stops (night, empty battery, setup); two fetches
+  # in a row without a plane in range or failed (fast_miss) end it too.
   - interval: ${fast_check_every}
     then:
       - if:
           condition:
             lambda: |-
               if (!id(fast_mode)) return false;
-              if (id(view) == 1 || !(${work_ok}) || id(plane_every_s) > 30) {
-                ESP_LOGI("plane", "fast mode off: %s", id(view) == 1 ? "weather view" : id(plane_every_s) > 30 ? "slower plane checks" : "board not working now");
+              if (id(view) == 1 || !(${work_ok})) {
+                ESP_LOGI("plane", "fast mode off: %s", id(view) == 1 ? "weather view" : "board not working now");
                 id(fast_mode) = false;
+                id(fast_miss) = 0;
                 return false;
               }
               // A fetch that started less than 3 s ago (a button, or the switch into fast mode) is fresh enough

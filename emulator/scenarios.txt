@@ -2,7 +2,9 @@
 # out name | build | scenario | seconds | frame (first, last, or re:<regex> = first frame whose redraw signature
 # in frames.txt matches; write "." for a "|" in the regex) | PB_T0 ms | range km | what it shows
 planes-over-the-house|demo|planes|12|last|0|5|Planes view, featured plane with the OVER THE HOUSE banner, second plane on the radar
-planes-featured-two-planes|demo|planes|25|last|1309000|25|Planes view, featured plane not over the house, two planes in the air
+planes-fast-mode-1min|demo|planes-1min|28|re:^0.5.SWR123|80000|5|"Plane checks" 1 min, the demo plane in range but outside the inner ring: fast mode, a frame per 10 s check (frames.txt times)
+planes-fast-mode-gap-1min|demo|planes-gap-1min|45|last|20000|5|"Plane checks" 1 min, one plane list without the plane: fast mode carries on and the plane is back 10 s later (log and frames.txt)
+planes-featured-two-planes|demo|planes|25|re:^0.25.SWR123.A333.1524.296.[0-9]+...ok|1309000|25|Planes view, featured plane not over the house, two planes in the air
 planes-looking-checking-range|demo|planes|25|re:^0.25.chk|1309000|25|Planes view, "Looking for planes, Checking out to 25 km" after a range change
 planes-looking-first-check-nowifi-note|demo|nowifi-note|10|re:^0.5...0.0.*nowifi|0|5|Planes view at boot, "Looking for planes, First check on its way", No Wi-Fi note
 planes-over-right-now-nowifi-note|demo|nowifi-note|50|last|0|5|Planes view, OVER THE HOUSE right now, No Wi-Fi note
@@ -18,7 +20,7 @@ planes-private|demo|planes-private|15|last|0|25|A private propeller plane featur
 planes-helicopter|demo|planes-heli|15|last|0|25|A helicopter featured: the featured helicopter mark and its label
 planes-military|demo|planes-mil|15|last|0|25|A military aircraft featured: MILITARY tag, registration, framed mark, label clear of the frame
 planes-kinds-unknown-type|demo|planes-unknown|15|last|0|25|Two planes without a type code: category A7 draws the helicopter mark, no category the triangle
-planes-no-logo-airline|nologo|planes|25|last|1309000|25|Planes view, airline without a logo (name as text)
+planes-no-logo-airline|nologo|planes|25|re:^0.25.EDW12.A333.1524.296.[0-9]+...ok|1309000|25|Planes view, airline without a logo (name as text)
 planes-low-battery-mark|demo|low-battery|12|last|0|5|Planes view with the low battery mark (8 %)
 planes-looking-first-check|nodemo|planes|6|first|0|5|Planes view at boot before any check, no note
 planes-failed-check-note|nodemo|planes|20|last|0|5|Planes view "No plane data" after 1 failed check with no earlier list: "The planes come back with the Wi-Fi", no corner note
@@ -27,8 +29,15 @@ weather|demo|weather|12|last|0||Weather view, rain day
 weather-dry-day|dry|weather|12|last|120000||Weather view, dry day
 weather-five-days|demo|weather-five|12|last|0||Weather view, Global source: five forecast days with the bare rain percent
 weather-nowifi-after-10-min|nodemo|weather|8|last|605000||Weather view, "No Wi-Fi" (uptime over 10 min, so not "Waking up")
+weather-auto-plane|demo|weather-auto|25|re:^0.25.SWR123|0|25|Auto view on, "Screen view" on Weather, a plane in range: Planes is drawn (owner rule 3 Dec 2026; 25 km, so no boot frame can match)
+weather-auto-empty-sky|demo|weather-auto|12|last|120000|5|Auto view on, "Screen view" on Weather, empty sky: the weather
+weather-auto-next-view-key|demo|weather-auto-key|14|re:^0.5|120000|5|Auto view on, "Screen view" on Weather, empty sky, third button: Planes for the hold (log: "drawing view 0 (chosen 1, auto view on)", so "Screen view" stays Weather)
+planes-auto-next-view-key|demo|planes-auto-key|14|re:^2.5|0|5|Auto view on, Planes drawn with a plane in range, third button: Planes and weather (never Weather)
+combined-auto-next-view-key|demo|combined-auto-key|25|re:^0.25.SWR123|0|25|Auto view on, Planes and weather drawn with a plane in range, third button: Planes (25 km, so no boot frame can match)
+weather-next-view-key|demo|weather-key|14|re:^2.5|0|5|Auto view off, Weather, third button: Planes and weather (cycles all three as before)
+planes-auto-late-key|demo|planes-auto-late-key|90|re:^2.5|80000|5|Auto view on, Planes, the demo plane has left and the hold runs, third button: Planes and weather with the empty sky, not the weather
 combined-over-the-house|demo|combined|12|last|0|5|Planes and weather view, OVER THE HOUSE block
-combined-featured-plane|demo|combined|25|last|1309000|25|Planes and weather view, featured plane not over the house
+combined-featured-plane|demo|combined|25|re:^2.25.SWR123.A333.1524.296.[0-9]+...ok|1309000|25|Planes and weather view, featured plane not over the house
 combined-looking-checking-range|demo|combined|25|re:^2.25.chk|1309000|25|Planes and weather view, "Looking for planes out to 25 km"
 combined-no-plane|demo|combined|12|last|120000|5|Planes and weather view, no plane
 combined-last-plane|demo|combined|140|re:^2.5.hSWR123|0|5|Planes and weather view, "Last plane nearby" with logo
@@ -37,14 +46,14 @@ combined-last-plane-other|nologo|combined-other|140|re:^2.5.hEDW12.*SWR123|0|5|P
 combined-dry-no-plane|dry|combined|12|last|120000|5|Planes and weather view, dry day, no plane
 combined-private|demo|combined-private|15|last|0|25|Planes and weather view, a private propeller plane featured
 combined-military|demo|combined-mil|15|last|0|25|Planes and weather view, a military aircraft featured: MILITARY tag on line 2
-combined-no-logo-airline|nologo|combined|25|last|1309000|25|Planes and weather view, airline without a logo
+combined-no-logo-airline|nologo|combined|25|re:^2.25.EDW12.A333.1524.296.[0-9]+...ok|1309000|25|Planes and weather view, airline without a logo
 combined-waking-no-plane-data|nodemo|combined|75|last|0|5|Planes and weather view, "Waking up" and "No plane data: No Wi-Fi"
 combined-nowifi-after-10-min|nodemo|combined|8|last|605000|5|Planes and weather view, "No Wi-Fi" weather (uptime over 10 min)
 weather-second-place|demo|weather-place2|12|last|0||Weather view, "Show second place" on: Lisbon in the last day's slot, 3 days
 weather-second-place-frost|demo|weather-place2-hard|12|last|0||Weather view, second place with frost and a longer name (Grindelwald, -12 degrees, snow)
-combined-second-place|demo|combined-place2|25|last|1309000|25|Planes and weather view, second place on (Lisbon), featured plane
+combined-second-place|demo|combined-place2|25|re:^2.25.SWR123.A333.1524.296.[0-9]+...ok|1309000|25|Planes and weather view, second place on (Lisbon), featured plane
 combined-second-place-over-frost|demo|combined-place2-hard|12|last|0|5|Planes and weather view, OVER THE HOUSE, second place with frost (Grindelwald)
-combined-second-place-long-name|demo|combined-place2-long|25|last|1309000|25|Planes and weather view, second place with a long name, cut on its tab (La Chaux-de-Fonds)
+combined-second-place-long-name|demo|combined-place2-long|25|re:^2.25.SWR123.A333.1524.296.[0-9]+...ok|1309000|25|Planes and weather view, second place with a long name, cut on its tab (La Chaux-de-Fonds)
 setup-wifi-first|demo|setup-first|10|last|0||Wi-Fi setup screen, first setup wording
 setup-wifi-moved-house|demo|setup-moved|10|last|0||Wi-Fi setup screen, "Moved house or new router?" wording
 setup-choose-place|demo|place|10|last|0||Choose your place screen (no longer chosen by the kit since the fallback place)

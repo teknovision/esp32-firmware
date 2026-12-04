@@ -97,6 +97,9 @@ globals:
   - id: shot_n
     type: int
     initial_value: "0"
+  - id: gap_mark            # fetch_last_ms when the "-gap" scenario hid the plane
+    type: uint32_t
+    initial_value: "0"
 
 script:
   # Applies the scenario once the common on_boot has run (booted), the way a person would on the settings page:
@@ -122,9 +125,11 @@ script:
               id(last_flight) = "";
             }
           }
-          // "Plane checks" at 30 s (live): the scenario timings and the fast mode frames were made for 30 s checks
-          id(set_plane_every).make_call().set_index(0).perform();
-          id(set_auto).turn_off();
+          // "Plane checks" at 30 s (live): the scenario timings were made for 30 s checks. "-1min" scenarios use 1 min,
+          // to show fast mode on a slower setting
+          id(set_plane_every).make_call().set_index(sc.find("-1min") != std::string::npos ? 1 : 0).perform();
+          // Auto view off, except in the "-auto" scenarios, which keep the default (on) to show its view rule
+          if (sc.find("-auto") == std::string::npos) id(set_auto).turn_off();
           if (sc != "night") id(set_night).turn_off();
           // "-ud" scenarios turn the screen upside down (rotation 180 in landscape, 270 in portrait)
           const bool ud = sc.size() > 3 && sc.compare(sc.size() - 3, 3, "-ud") == 0;
@@ -235,6 +240,33 @@ script:
           then:
             - delay: 3s
             - script.execute: wifi_reset_show
+      - if:
+          condition:
+            lambda: 'return id(scn).size() > 4 && id(scn).compare(id(scn).size() - 4, 4, "-key") == 0;'
+          then:
+            # One press of the third button (next view) once the first plane list is in, as the kit's key tick does.
+            # "-late-key": 60 s later instead, when the demo plane has left and the Auto view hold still runs.
+            - delay: !lambda 'return id(scn).find("-late-key") != std::string::npos ? 60000 : 5000;'
+            - script.execute: next_view
+      # "-gap": one plane list without the plane (an ADS-B gap) while fast mode runs. An unused sky number (9) leaves
+      # only planes far outside 5 km, so exactly one check sees an empty sky; then the moving pair comes back.
+      - if:
+          condition:
+            lambda: 'return id(scn).find("-gap") != std::string::npos;'
+          then:
+            - delay: 12s
+            - lambda: |-
+                id(demo_sky) = 9;
+                id(demo_sky_ms) = millis();
+                id(gap_mark) = id(fetch_last_ms);
+                ESP_LOGI("shots", "gap: the next plane list has no plane");
+            - wait_until:
+                condition:
+                  lambda: 'return id(fetch_last_ms) != id(gap_mark) && !id(fetch).is_running();'
+                timeout: 30s
+            - lambda: |-
+                id(demo_sky) = 0;
+                ESP_LOGI("shots", "gap over: the plane is back in the next list");
       - if:
           condition:
             lambda: 'return id(scn) == "zoom-out";'

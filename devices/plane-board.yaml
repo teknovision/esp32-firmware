@@ -63,9 +63,10 @@ substitutions:
   # A quiet moment for a request to our Worker (C++ expression, used by the wait and again right before the
   # request, because a wait_until that times out still goes on to the next action, core/base_automation.h:535-549
   # in 2026.9.1): booted, Wi-Fi up, no plane, weather, route, place or setting script running, and 3 to 18 s after
-  # a plane check (the next check, 30 s or more apart, is then at least 12 s away) or 45 s or more since one (between
-  # slower plane checks, where a request only delays the next check by its own 10 s at most, or plane checks not
-  # running: night, setup, empty battery).
+  # a plane check (with checks 30 s or more apart the next one is then at least 12 s away; in fast mode, checks 10 s
+  # apart leave a 3 to 10 s window, and a heartbeat there can delay the next fast check by up to its own time) or
+  # 45 s or more since one (between slower plane checks, where a request only delays the next check by its own 10 s
+  # at most, or plane checks not running: night, setup, empty battery).
   quiet_ok: >-
     (id(booted) && wifi::global_wifi_component->is_connected() &&
     !id(fetch).is_running() && !id(fetch_weather).is_running() && !id(fetch_weather_if_due).is_running() &&
@@ -291,7 +292,8 @@ display:
     rotation: ${ 90 if orientation == "portrait" else 0 }
 
 # The three keys on top of the kit (pins from Seeed's ESPHome guide). Pressed = low, so inverted.
-# KEY1 zoom in, KEY2 zoom out, KEY3 next view (planes, weather, planes and weather).
+# KEY1 zoom in, KEY2 zoom out, KEY3 next view (planes, weather, planes and weather; with Auto view on only planes
+# and planes and weather, see next_view in common.yaml).
 # KEY2 held 3 s: the "About this board" info screen (any key or 2 minutes closes it).
 # KEY1 held 10 s: Wi-Fi reset (forget the saved Wi-Fi, restart into the setup hotspot). KEY1, not KEY3: KEY3 sits
 # next to the kit's RESET button, which the firmware cannot read anyway.
