@@ -33,10 +33,13 @@ substitutions:
   # "Plane checks" setting (owner decision 3 Dec 2026): the slower settings only slow the checks while the sky is
   # empty. adsb.fi allows 1 request per second; the adsb.lol fallback keeps its own limits.
   fast_check_every: 10s
-  fast_refresh_s: "30"
-  # Seconds added to a plane's position age when it is moved forward along its track (parse_planes), for the time
-  # the fetch and the e-paper refresh take, so the radar shows the plane about where it is when the picture is up.
-  draw_lead_s: "3"
+  fast_refresh_s: "10"
+  # Seconds added to a plane's position age when it is moved forward along its track (parse_planes). The picture
+  # stays up until the next redraw, so the plane is drawn where it will be in the MIDDLE of that time: about 3 s for
+  # the e-paper refresh plus half of fast_refresh_s. At 30 s redraws and a lead of 3 s the dot lagged up to 4 km
+  # behind a plane doing 130 m/s, as big as the innermost ring (owner report 5 Dec 2026: "past when it enters the
+  # inner circle"). Keep it near 3 + fast_refresh_s / 2.
+  draw_lead_s: "8"
   # Innermost radar ring in km for the current range, for the drawing.
   ring_step_km: "(id(range_km) <= 5 ? 2.5f : id(range_km) <= 15 ? 5.0f : 10.0f)"
   # Radar radius in pixels, used by the drawing and by the redraw check. Landscape radars sit in the 396 px column
