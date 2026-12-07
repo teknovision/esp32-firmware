@@ -520,7 +520,7 @@ globals:
     type: bool
   - id: weather_dirty
     type: bool
-  # Battery. The device file feeds battery_update with a percent (NAN = no reading, then nothing shows).
+  # Battery. The device file feeds battery_update with a percent and the voltage (NAN = no reading, then nothing shows).
   - id: batt_pct
     type: float
     initial_value: "NAN"
@@ -529,6 +529,29 @@ globals:
     initial_value: "0"
   - id: batt_empty_drawn    # the empty message is drawn once, then the screen is left alone
     type: bool
+  # The board has no plug-in sensor, so "charging" is read from the voltage trend while the battery is empty (rule
+  # in battery_update). batt_spell_ms: when this empty spell began (0 = not empty). batt_v_avg: the smoothed voltage
+  # of this empty spell. batt_v_low: its lowest value from 5 minutes into the spell (or the value when charging last
+  # ended), reached at batt_v_low_ms. batt_v_high: its highest value since charging was seen. All reset when the
+  # battery is not empty.
+  - id: batt_spell_ms
+    type: uint32_t
+    initial_value: "0"
+  - id: batt_v_avg
+    type: float
+    initial_value: "NAN"
+  - id: batt_v_low
+    type: float
+    initial_value: "NAN"
+  - id: batt_v_low_ms
+    type: uint32_t
+    initial_value: "0"
+  - id: batt_v_high
+    type: float
+    initial_value: "NAN"
+  - id: batt_charging       # only while empty: "Charging" in place of "Battery empty", and leave empty above 5 %
+    type: bool
+    initial_value: "false"
   # Night mode (quiet mode): no fetching and no redrawing, so the frame is calm at night and the e-paper rests.
   # This file only decides about the night screen. Whether the chip also deep sleeps is the kit file's decision
   # ("Deep sleep at night", night_sleep_ok in plane-board.yaml); the emulator never does.
@@ -823,7 +846,7 @@ number:
           condition:
             lambda: 'return id(booted);'
           then:
-            - script.execute: { id: battery_update, pct: !lambda 'return id(batt_pct);' }
+            - script.execute: { id: battery_update, pct: !lambda 'return id(batt_pct);', volts: !lambda 'return NAN;' }
 
   # Night mode: how long the board stays awake after a button press at night
   - platform: template
@@ -1500,8 +1523,13 @@ display:
         for (int k = 0; k < 4; k++) it.rectangle(bx + k, by + k, 112 - 2 * k, 60 - 2 * k, ink);   // 4 px wall
         it.filled_rectangle(bx + 112, by + 18, 8, 24, ink);   // nub
         it.filled_rectangle(bx + 9, by + 9, 8, 42, ink);      // the last sliver of charge
-        it.print(cx, cy - 10, id(f_big), ink, TextAlign::TOP_CENTER, LT("Battery empty", "Akku leer"));
-        it.print(cx, cy + 46, id(f_small), ink, TextAlign::TOP_CENTER, LT("Please plug in the USB cable", "Bitte das USB-Kabel anschließen"));
+        if (id(batt_charging)) {
+          it.print(cx, cy - 10, id(f_big), ink, TextAlign::TOP_CENTER, LT("Charging", "Lädt"));
+          it.print(cx, cy + 46, id(f_small), ink, TextAlign::TOP_CENTER, LT("The planes are back soon", "Die Flugzeuge sind bald wieder da"));
+        } else {
+          it.print(cx, cy - 10, id(f_big), ink, TextAlign::TOP_CENTER, LT("Battery empty", "Akku leer"));
+          it.print(cx, cy + 46, id(f_small), ink, TextAlign::TOP_CENTER, LT("Please plug in the USB cable", "Bitte das USB-Kabel anschließen"));
+        }
         return;
       }
       if (id(info_on)) {
@@ -4713,25 +4741,77 @@ script:
           id(w_sig) = sig;
 
   # ---------- battery ----------
-  # The device file calls this with a fresh percent (NAN when there is no reading).
-  # Empty at 3 % or less; it stays empty until the level is back above the warning level, or a restart.
+  # The device file calls this with a fresh percent and the battery voltage it came from (NAN when there is no
+  # reading; the warning level setting and the emulator pass the voltage as NAN, which leaves the charging guess alone).
+  # Empty at 3 % or less; it stays empty until the level is back above the warning level, or above 5 % once charging
+  # is seen, or a restart. 5 % only while charging: a flat battery on USB climbs slowly near 0 %, and waiting for 10 %
+  # kept "Battery empty" on the wall for 10 to 35 minutes after the cable went in. Not 5 % without charging: with
+  # fetches stopped the cell relaxes by a few % and would leave, sag under the fetches and come back, a full e-paper
+  # redraw each round. While empty the kit file reads the battery every 30 s.
   # No deep sleep here: the night deep sleep lives in the kit file (plane-board.yaml, night_sleep_go), and an empty
   # battery does not deep sleep (out of scope, 2 Dec 2026).
   - id: battery_update
     parameters:
       pct: float
+      volts: float
     then:
       - lambda: |-
           id(batt_pct) = pct;
+          // Charging, guessed from the voltage (the board has no plug-in sensor), worked out before the state below,
+          // so a cable that just went in already counts for the 5 % exit. Tracked while the battery is empty or this
+          // reading makes it empty. On a smoothed voltage: each reading moves it a quarter of the way (about a 2
+          // minute average at the 30 s reads of an empty battery). The first 5 minutes of an empty spell only settle:
+          // the first empty reading is taken under the load of fetches, and once they stop the cell relaxes upwards
+          // by 20 mV or more within a few minutes, which is not charging. After that, rising means: the smoothed
+          // voltage is 20 mV or more above its lowest value since then, and that low point is at least 5 minutes old.
+          // Against a fixed low point a slow climb still adds up (a flat cell on USB gains only a few mV a minute);
+          // a relaxation has levelled off by then, real charging keeps climbing. The smoothing, and the 8 averaged
+          // ADC samples per reading in the kit file, keep noisy readings from flipping the screen back and forth.
+          // A drop of 30 mV or more below the highest smoothed value since charging was seen (cable pulled) ends
+          // it and starts a new low point there.
+          const bool was_charging = id(batt_charging);
+          const bool empty_now = !std::isnan(pct) && (pct <= 3.0f || id(batt_state) == 2);
+          if (empty_now && !std::isnan(volts)) {
+            const uint32_t now = millis();
+            if (id(batt_spell_ms) == 0) id(batt_spell_ms) = std::max<uint32_t>(now, 1);
+            const float v = std::isnan(id(batt_v_avg)) ? volts : id(batt_v_avg) + 0.25f * (volts - id(batt_v_avg));
+            id(batt_v_avg) = v;
+            if (now - id(batt_spell_ms) < 300000UL) {
+              // still settling
+            } else if (!id(batt_charging)) {
+              if (std::isnan(id(batt_v_low)) || v < id(batt_v_low)) {
+                id(batt_v_low) = v;
+                id(batt_v_low_ms) = now;
+              } else if (v >= id(batt_v_low) + 0.02f && now - id(batt_v_low_ms) >= 300000UL) {
+                id(batt_charging) = true;
+                id(batt_v_high) = v;
+              }
+            } else if (v > id(batt_v_high)) {
+              id(batt_v_high) = v;
+            } else if (v <= id(batt_v_high) - 0.03f) {
+              id(batt_charging) = false;
+              id(batt_v_low) = v;
+              id(batt_v_low_ms) = now;
+            }
+          }
           float warn = id(set_batt_warn).has_state() ? id(set_batt_warn).state : 10.0f;
           int st;
           if (std::isnan(pct)) st = 0;                               // no reading: show nothing, never empty
           else if (pct <= 3.0f) st = 2;
-          else if (id(batt_state) == 2 && pct <= warn) st = 2;       // stay empty until clearly recovered
+          else if (id(batt_state) == 2 && pct <= (id(batt_charging) ? 5.0f : warn)) st = 2;   // stay empty until clearly recovered
           else if (pct <= warn) st = 1;
           else st = 0;
-          if (st != id(batt_state)) {
-            ESP_LOGI("battery", "battery %.0f %%, state %d -> %d", pct, id(batt_state), st);
+          if (st != 2) {
+            id(batt_charging) = false;
+            id(batt_spell_ms) = 0;
+            id(batt_v_avg) = NAN;
+            id(batt_v_low) = NAN;
+            id(batt_v_high) = NAN;
+          }
+          // Redraw only when the screen's text changes: a new state, or the empty screen switching between
+          // "Battery empty" and "Charging" (e-paper wear)
+          if (st != id(batt_state) || (st == 2 && was_charging != id(batt_charging))) {
+            ESP_LOGI("battery", "battery %.0f %% (%.2f V), state %d -> %d, charging %d", pct, volts, id(batt_state), st, id(batt_charging));
             id(batt_state) = st;
             id(batt_empty_drawn) = false;
             id(force_redraw) = true;

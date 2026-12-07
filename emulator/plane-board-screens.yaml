@@ -247,7 +247,7 @@ script:
             - lambda: |-
                 const std::string sc = id(scn);
                 id(place_src) = sc == "info" ? 2 : sc == "info-nowifi" ? 1 : 0;
-                if (sc == "info") id(battery_update).execute(76.0f);
+                if (sc == "info") id(battery_update).execute(76.0f, NAN);
                 if (sc == "info-nowifi") id(info_open).execute(std::string("plane-board-a1b2c3"), false, std::string(""), 0, std::string(""));
                 else if (sc == "info-long") id(info_open).execute(std::string("plane-board-a1b2c3"), true, std::string("Our-Home-Network-Upstairs-5GHz-X"), -83, std::string("192.168.100.254"));
                 else id(info_open).execute(std::string("plane-board-a1b2c3"), true, std::string("MyWiFi"), -58, std::string("192.168.1.57"));
@@ -329,3 +329,4 @@ interval:
             - script.execute:
                 id: battery_update
                 pct: !lambda 'return id(scn) == "low-battery" ? 8.0f : 2.0f;'
+                volts: !lambda 'return NAN;'

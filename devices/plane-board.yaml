@@ -301,8 +301,9 @@ display:
 # Our own interrupt counter in plane-board/keys.h, so a press made while a fetch blocks the board is not lost
 # (ESPHome's gpio binary_sensor dropped those). Presses are acted on within 20 ms, or right after a fetch ends.
 # Battery, as in Seeed's ESPHome guide for this kit: GPIO6 switches the measuring divider on, GPIO1 reads half
-# the battery voltage. Read every 5 minutes with the divider on only while measuring, to save power.
-# The percent goes to battery_update in the common file, which decides what the screen shows.
+# the battery voltage. Read every 5 minutes, and every 30 s while the battery is empty (so the screen notices the
+# USB cable soon), with the divider on only while measuring, to save power (battery_read, 30 s interval below).
+# The percent and the voltage go to battery_update in the common file, which decides what the screen shows.
 output:
   - platform: gpio
     pin: GPIO6
@@ -314,6 +315,8 @@ sensor:
     id: battery_voltage
     internal: true
     attenuation: 12db
+    # The mean of 8 samples, so one noisy sample cannot fake the 20 mV rise that reads as "Charging" (battery_update)
+    samples: 8
     update_interval: never
     filters:
       - multiply: 2.0
@@ -325,7 +328,17 @@ sensor:
     accuracy_decimals: 0
     entity_category: diagnostic
     update_interval: never
-    lambda: 'return id(battery_voltage).state;'
+    # No reading (NAN) publishes nothing: the clamp filter below would turn NAN into its minimum, 0 %, which
+    # counts as an empty battery (ESPHome ClampFilter::new_value). A real low voltage still reads 0 %: the fitted
+    # line below (calibrate_linear defaults to least squares) gives 0 % at about 3.30 V, 3 % at 3.33 V, 5 % at 3.34 V,
+    # and anything lower clamps to 0 %.
+    lambda: |-
+      const float v = id(battery_voltage).state;
+      if (std::isnan(v)) {
+        ESP_LOGW("battery", "no battery reading (ADC gave NAN), nothing published");
+        return {};
+      }
+      return v;
     filters:
       # Seeed's table (voltage -> percent) for this kit's battery
       - calibrate_linear:
@@ -346,7 +359,7 @@ sensor:
           max_value: 100
     web_server: { sorting_group_id: grp_advanced, sorting_weight: 1 }
     on_value:
-      - script.execute: { id: battery_update, pct: !lambda 'return x;' }
+      - script.execute: { id: battery_update, pct: !lambda 'return x;', volts: !lambda 'return id(battery_voltage).state;' }
 
 globals:
   - id: guess_tries         # place guesses sent since boot or since a new Wi-Fi name (guess_place), at most 3
@@ -370,8 +383,21 @@ globals:
   - id: sleep_go_ready      # night_sleep_go: the re-test before the sleep report passed (or there is no Wi-Fi for one)
     type: bool
     initial_value: "false"
+  - id: batt_ticks          # 30 s ticks since the last battery reading; 0 = read on the next tick (so at boot too)
+    type: int
+    initial_value: "0"
 
 script:
+  # One battery reading: the divider on, 200 ms to settle, read, the divider off. Started by the 30 s interval.
+  - id: battery_read
+    mode: single
+    then:
+      - output.turn_on: bsp_battery_enable
+      - delay: 200ms
+      - component.update: battery_voltage
+      - component.update: battery_level
+      - output.turn_off: bsp_battery_enable
+
   # Wi-Fi reset (KEY1 held 10 s): show the note, let the e-paper finish, forget only the saved Wi-Fi, restart.
   # With no Wi-Fi saved the next boot opens the setup hotspot at once and shows the setup screen. A reset in the
   # first minutes after a firmware update, before the new firmware proved itself, goes back to the previous
@@ -1070,13 +1096,20 @@ interval:
             lambda: 'return !id(night_sleep_go).is_running() && ${night_sleep_ok} && ${night_sleep_ms} >= 300000UL;'
           then:
             - script.execute: night_sleep_go
-  - interval: 5min
+  # Battery: one interval for both rhythms, so two reads can never overlap: every 30 s while the battery is empty
+  # (batt_state 2), else every 10th tick (5 minutes). The first tick reads at once, as the old 5 min interval did a
+  # few seconds after boot. battery_read is a single mode script, and a tick is skipped while it still runs.
+  - interval: 30s
     then:
-      - output.turn_on: bsp_battery_enable
-      - delay: 200ms
-      - component.update: battery_voltage
-      - component.update: battery_level
-      - output.turn_off: bsp_battery_enable
+      - if:
+          condition:
+            lambda: |-
+              if (id(battery_read).is_running()) return false;
+              const bool due = id(batt_state) == 2 || id(batt_ticks) == 0;
+              id(batt_ticks) = due ? 1 : (id(batt_ticks) + 1) % 10;
+              return due;
+          then:
+            - script.execute: battery_read
 
 # Settings page on the home network: http://plane-board.local/ (or the board's IP address).
 # It shows the settings below in groups (Location, Radar, View, Weather, Night, Advanced, About) plus the "Last
