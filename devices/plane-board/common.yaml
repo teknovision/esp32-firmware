@@ -34,6 +34,20 @@ substitutions:
   # empty. adsb.fi allows 1 request per second; the adsb.lol fallback keeps its own limits.
   fast_check_every: 10s
   fast_refresh_s: "10"
+  # "Battery life" (Advanced group, owner decision 9 Dec 2026): one number per level, in the order of the options
+  # Short, Medium, Long. Short is the behaviour from before the setting, so a board updated from older firmware
+  # changes nothing. Applied by sync_settings:
+  # - life_check_s: shortest gap between plane checks in seconds; a slower "Plane checks" value still wins.
+  # - life_redraw_s: shortest gap between screen redraws in seconds; min_refresh_s wins when it is longer. Only
+  #   the normal gap: a key press, a setting, a new featured plane, the OVER banner and the other urgent redraws
+  #   of redraw_if_changed are not held back by it.
+  # - life_fast: 1 = fast mode may run (fast_check_every, fast_refresh_s), 0 = never.
+  # - life_hb_min: minutes between heartbeats (device file, on its 30 min tick, so 30 or 60). Never above 60: the
+  #   monitor marks a board quiet after 2 hours.
+  life_check_s: "0, 120, 300"
+  life_redraw_s: "0, 360, 900"
+  life_fast: "1, 0, 0"
+  life_hb_min: "30, 30, 60"
   # Seconds added to a plane's position age when it is moved forward along its track (parse_planes). The picture
   # stays up until the next redraw, so the plane is drawn where it will be in the MIDDLE of that time: about 3 s for
   # the e-paper refresh plus half of fast_refresh_s. At 30 s redraws and a lead of 3 s the dot lagged up to 4 km
@@ -229,9 +243,27 @@ globals:
   - id: range_km
     type: int
     initial_value: "5"
-  - id: plane_every_s       # seconds between plane checks with an empty sky, from "Plane checks" (sync_settings)
+  - id: plane_every_s       # seconds between plane checks with an empty sky, from "Plane checks" and "Battery life" (sync_settings)
     type: int
     initial_value: "60"
+  # "Battery life" level (0 Short, 1 Medium, 2 Long) and what it sets, from the life_* substitutions (sync_settings)
+  - id: batt_life
+    type: int
+    initial_value: "0"
+  - id: life_redraw_s
+    type: uint32_t
+    initial_value: "0"
+  - id: life_fast
+    type: bool
+    initial_value: "true"
+  - id: life_hb_min
+    type: uint32_t
+    initial_value: "30"
+  # true once the first full screen after a start was drawn (planes and weather in, as far as the view shows them),
+  # or 10 min after the start; only then does life_redraw_s lengthen the gap (redraw_if_changed)
+  - id: life_full_drawn
+    type: bool
+    initial_value: "false"
   - id: check_tick_ms       # millis() when the check tick last started a check, with or without Wi-Fi; 0 = boot
     type: uint32_t
     initial_value: "0"
@@ -1054,6 +1086,25 @@ select:
           then:
             # Not setting_changed: nothing on screen changes, so no e-paper refresh is spent on it. Fast mode does
             # not depend on this setting, so it carries on.
+            - script.execute: sync_settings
+  # Battery life (owner decision 9 Dec 2026): Short = as before, Medium and Long check planes less often, redraw the
+  # screen less often, never run fast mode, and Long sends the heartbeat every 60 min (life_* at the top).
+  # Saved as the option index: only ever append options, never reorder them.
+  - platform: template
+    id: set_batt_life
+    name: "Battery life"
+    icon: mdi:battery
+    entity_category: config
+    options: ["Short", "Medium", "Long"]
+    initial_option: "Short"
+    optimistic: true
+    restore_value: true
+    on_value:
+      - if:
+          condition:
+            lambda: 'return id(booted);'
+          then:
+            # Not setting_changed, like "Plane checks": nothing on screen changes, so no refresh is spent on it
             - script.execute: sync_settings
   # Language of the screen texts (owner decision 3 Dec 2026, lang.h). The web page stays English: entity names and
   # options are the keys of the saved values. Saved as the option index, so only ever append options.
@@ -3425,7 +3476,23 @@ script:
           // Before auto_view_apply, which reads plane_every_s for the Auto view hold
           {
             static const int every[] = {30, 60, 120, 300};
-            id(plane_every_s) = every[std::min<size_t>(id(set_plane_every).active_index().value_or(1), 3)];
+            // "Battery life" (life_* at the top): the slower of the two plane check gaps wins
+            static const int l_check[] = {${life_check_s}};
+            static const uint32_t l_redraw[] = {${life_redraw_s}};
+            static const int l_fast[] = {${life_fast}};
+            static const uint32_t l_hb[] = {${life_hb_min}};
+            const int lv = std::min<size_t>(id(set_batt_life).active_index().value_or(0), 2);
+            if (lv != id(batt_life)) ESP_LOGI("plane", "battery life level %d", lv);
+            id(batt_life) = lv;
+            id(life_redraw_s) = l_redraw[lv];
+            id(life_fast) = l_fast[lv] != 0;
+            id(life_hb_min) = l_hb[lv];
+            id(plane_every_s) = std::max(every[std::min<size_t>(id(set_plane_every).active_index().value_or(1), 3)], l_check[lv]);
+            if (!id(life_fast) && id(fast_mode)) {
+              ESP_LOGI("plane", "fast mode off: battery life level %d", lv);
+              id(fast_mode) = false;
+              id(fast_miss) = 0;
+            }
           }
           ${auto_view_apply}
           // Screen orientation: turn the drawing at run time. Only a change forces a redraw, and the once-only
@@ -4190,8 +4257,9 @@ script:
           // Fast mode: any plane in the air inside the radar range (air holds only those), on every "Plane checks"
           // setting (owner decision 3 Dec 2026). An empty sky ends it and the chosen "Plane checks" rhythm returns,
           // after one more fast check (fast_miss), so a single list without the plane does not end it.
+          // Never with "Battery life" Medium or Long (life_fast false; sync_settings ends a running one).
           {
-            bool want = !air.empty() && id(view) != 1 && ${work_ok};
+            bool want = !air.empty() && id(view) != 1 && ${work_ok} && id(life_fast);
             if (!air.empty()) {
               id(fast_miss) = 0;
             } else if (id(fast_mode) && id(view) != 1 && ${work_ok} && ++id(fast_miss) < 2) {
@@ -5048,8 +5116,12 @@ script:
           if (sig == id(last_drawn) && !force) return;
           uint32_t now = millis();
           // Fast mode (a plane in the air inside the radar range, planes on screen) allows a shorter gap; not during
-          // its one forgiven check without a plane (radar empty), which keeps the normal gap
-          const uint32_t gap_s = (id(fast_mode) && planes_shown && !id(radar_pts).empty()) ? ${fast_refresh_s} : ${min_refresh_s};
+          // its one forgiven check without a plane (radar empty), which keeps the normal gap. "Battery life" can make
+          // the normal gap longer (life_redraw_s), never shorter, and only after the first full screen of this start
+          // (life_full_drawn), so the first planes and weather after a restart are not held back up to 15 min behind
+          // "Asking the sky". On Short life_redraw_s is 0, so the gap is min_refresh_s either way, as before.
+          const uint32_t gap_s = (id(fast_mode) && planes_shown && !id(radar_pts).empty()) ? ${fast_refresh_s}
+                                 : std::max<uint32_t>(${min_refresh_s}, id(life_full_drawn) ? id(life_redraw_s) : 0);
           bool gap_done = id(last_refresh_ms) == 0 || now - id(last_refresh_ms) >= gap_s * 1000UL;
           // Other changes wait for the gap; the next check after it redraws them. Auto view going back to weather
           // counts as urgent (the plane part of urgent changed): the empty planes refresh before it was skipped,
@@ -5063,7 +5135,19 @@ script:
           id(wake_shown) = waking;
           id(fw_page) = fw_now_page;
           id(w2_shown) = weather_shown && !fw_now_page && ${card2};
+          // First full screen of this start: from now on "Battery life" may lengthen the gap (gap_s above). After
+          // 10 min it counts as done anyway, so a weather or plane service that keeps failing does not keep the
+          // short gap all day.
+          if (!id(life_full_drawn) && ((!fw_now_page && (!planes_shown || id(plane_ok_once)) && (!weather_shown || id(w_have))) ||
+                                       millis() >= 600000UL))
+            id(life_full_drawn) = true;
           id(eink).update();
+          // Stack margin of the main loop task after a full draw (the draw code is its biggest user): the least free
+          // stack seen so far, in bytes (ESP-IDF returns bytes, not FreeRTOS words: docs.espressif.com, esp32s3,
+          // freertos_idf "uxTaskGetStackHighWaterMark"). DEBUG only, no entity. Not in the host emulator (no FreeRTOS).
+          #ifdef USE_ESP32
+          ESP_LOGD("screen", "loop task stack: %u bytes never used so far", (unsigned) uxTaskGetStackHighWaterMark(nullptr));
+          #endif
 
 interval:
   # "Waking up" animation: one step of the plane around the sun every 2 s while that screen shows. Each step is a
