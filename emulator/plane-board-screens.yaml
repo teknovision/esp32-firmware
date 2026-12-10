@@ -151,7 +151,7 @@ script:
           // No Wi-Fi note at boot: tell the firmware the Wi-Fi is down now, before the view and range settings start
           // the first plane check, so "Looking for planes" is drawn once with the note (the 2 s tick comes too late:
           // the demo list is in before it)
-          if (sc == "nowifi-note") id(setup_update).execute(false, false, true, std::string("plane-board-setup"), std::string(""), std::string("192.168.1.57"), false);
+          if (sc == "nowifi-note") id(setup_update).execute(false, false, true, std::string("Welcome Aboard a1b2c3"), std::string(""), std::string("192.168.1.57"), false);
           int v = 0;
           if (sc.rfind("weather", 0) == 0 || sc == "waking-weather") v = 1;
           if (sc.rfind("combined", 0) == 0 || sc == "waking-combined" || sc == "updating-firstboot") v = 2;
@@ -311,7 +311,8 @@ interval:
           wifi_ok: !lambda 'return id(sim_net);'
           ap_on: !lambda 'return id(scn) == "setup-first" || id(scn) == "setup-moved";'
           saved: !lambda 'return id(scn) != "setup-first";'
-          ssid: "plane-board-setup"
+          # The kit's hotspot name (early_boot in devices/plane-board.yaml) for the made-up board id plane-board-a1b2c3
+          ssid: "Welcome Aboard a1b2c3"
           # The kit's hotspot is open (no password), so the code is a nopass one
           pw: ""
           # A long address makes a 29 module code (in place of 25) for the welcome-long-address scenario

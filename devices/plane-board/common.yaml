@@ -150,6 +150,9 @@ substitutions:
   bezel_px: "0"
   # Emulator only: C++ that draws that band, run right after the screen is cleared. Empty = nothing drawn.
   bezel_draw: ""
+  # Kit only: C++ run at boot before the Wi-Fi component starts (the priority 600 on_boot below), for what must be in
+  # place before the hotspot can open. Empty here and in the emulator, which has no Wi-Fi.
+  early_boot: ""
 
 # Airline logos (made by airline-logos/make-logo-yaml.py): 166 images and the code -> image table
 packages:
@@ -162,8 +165,15 @@ http_request:
 
 esphome:
   on_boot:
+  # Before the Wi-Fi component's own setup (setup_priority::WIFI is 250, core/component.h in 2026.9.1), which opens
+  # the setup hotspot at once when no Wi-Fi is saved. Its own automation, so the one below keeps priority -100.
+  - priority: 600
+    then:
+      - lambda: |-
+          // early_boot substitution (devices/plane-board.yaml sets it; empty in the emulator)
+          ${early_boot}
     # After every setting has restored its saved value: copy them into the globals, then start
-    priority: -100
+  - priority: -100
     then:
       - lambda: 'id(booted) = true;'
       - lambda: |-

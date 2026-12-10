@@ -6,12 +6,13 @@
 # Why a prediction and not a snapshot: a plane moves 3 to 5 km per minute, so it is almost never inside a 200 m circle
 # at the exact second we look. Instead each plane's heading and speed give the closest point it will reach to the house.
 #
-# No secrets in this file. Wi-Fi is entered once through the open "plane-board-setup" hotspot, the place on the
-# web page (http://plane-board.local, section Location). Until a real place is set the board uses the fallback
-# village (place_name in plane-board/common.yaml), and a build with the heartbeat key asks our own Worker once per
-# Wi-Fi connect for a rough town (guess_place below), as a first guess that "Find place" overwrites. Joining a Wi-Fi
-# with a different name resets a guessed place to the fallback (place_forget below), so a board moved to another house
-# guesses its town again; a typed place stays unless the new guess lies more than 50 km away (plane-board/placerule.h).
+# No secrets in this file. Wi-Fi is entered once through the open "Welcome Aboard xxxxxx" hotspot (xxxxxx: the end of
+# the board id, early_boot below), the place on the web page (http://plane-board.local, section Location). Until a
+# real place is set the board uses the fallback village (place_name in plane-board/common.yaml), and a build with the
+# heartbeat key asks our own Worker once per Wi-Fi connect for a rough town (guess_place below), as a first guess that
+# "Find place" overwrites. Joining a Wi-Fi with a different name resets a guessed place to the fallback (place_forget
+# below), so a board moved to another house guesses its town again; a typed place stays unless the new guess lies more
+# than 50 km away (plane-board/placerule.h).
 # Firmware updates are pulled from GitHub Pages.
 # Do NOT rename any entity: stored settings are found by the entity name.
 #
@@ -37,6 +38,22 @@ substitutions:
   # After 10 min without Wi-Fi the screen says how to set it up again (hold the zoom-in key for 10 seconds, setup
   # state 4 in plane-board/common.yaml) instead of a hotspot that no longer comes by itself.
   nowifi_screen: "true"
+  # Setup hotspot name per board (owner request 10 Dec 2026), so several boards set up at once can be told apart:
+  # "Welcome Aboard " plus the last six characters of the board id, from the same MAC bytes as the id "About this
+  # board" and the monitor's status page show. Run by common.yaml's priority 600 on_boot: after main.cpp's set_ap()
+  # has applied runtime-wifi.yaml's "<name>-setup" and before the Wi-Fi component's setup (priority 250) opens the
+  # hotspot (setup_ap_config_() keeps a name it is given, wifi_component.cpp:973-1000 in 2026.9.1). 21 characters,
+  # under the 32 byte SSID limit. hotspot_name (globals below) carries it to the setup screen, so the text and the QR
+  # code there name the hotspot the board really opens.
+  early_boot: |-
+    uint8_t mac[6];
+    get_mac_address_raw(mac);
+    char ap[33];
+    snprintf(ap, sizeof(ap), "Welcome Aboard %02x%02x%02x", mac[3], mac[4], mac[5]);
+    wifi::WiFiAP cfg = wifi::global_wifi_component->get_ap();
+    cfg.set_ssid(ap);
+    wifi::global_wifi_component->set_ap(cfg);
+    id(hotspot_name) = ap;
   display_platform: waveshare_epaper
   # Full e-paper refresh at most every 180 s (Waveshare's advice for this panel), except for a new plane,
   # the OVER banner starting or ending, or a button press.
@@ -368,6 +385,11 @@ sensor:
       - script.execute: { id: battery_update, pct: !lambda 'return x;', volts: !lambda 'return id(battery_voltage).state;' }
 
 globals:
+  # Setup hotspot name for the setup screen: runtime-wifi.yaml's name until early_boot (above) sets the board's own,
+  # so the screen shows the hotspot's real name even if that never ran
+  - id: hotspot_name
+    type: std::string
+    initial_value: '"${name}-setup"'
   - id: guess_tries         # place guesses sent since boot or since a new Wi-Fi name (guess_place), at most 3
     type: int
     initial_value: "0"
@@ -1074,7 +1096,7 @@ interval:
           ap_on: !lambda 'return wifi::global_wifi_component->is_ap_active();'
           # has_sta() is true once a home Wi-Fi was saved through the setup page
           saved: !lambda 'return wifi::global_wifi_component->has_sta();'
-          ssid: "${name}-setup"   # the hotspot name runtime-wifi.yaml gives it
+          ssid: !lambda 'return id(hotspot_name);'   # the name early_boot gave the hotspot
           # The hotspot is open: no password, so the QR code is a "nopass" one (see setup_update in common.yaml).
           pw: ""
           ip: !lambda |-
