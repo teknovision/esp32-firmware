@@ -141,6 +141,9 @@ script:
           // "Plane checks" at 30 s (live): the scenario timings were made for 30 s checks. "-1min" scenarios use 1 min,
           // to show fast mode on a slower setting
           id(set_plane_every).make_call().set_index(sc.find("-1min") != std::string::npos ? 1 : 0).perform();
+          // "Battery life" on Short: the scenario timings (fast mode, 30 s checks, redraws within the wait) were made
+          // for it. The board's default is Long (13 Dec 2026), which would hold checks to 5 min and redraws to 15 min.
+          id(set_batt_life).make_call().set_index(0).perform();
           // Auto view off, except in the "-auto" scenarios, which keep the default (on) to show its view rule
           if (sc.find("-auto") == std::string::npos) id(set_auto).turn_off();
           if (sc != "night") id(set_night).turn_off();

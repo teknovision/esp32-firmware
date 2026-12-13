@@ -35,8 +35,9 @@ substitutions:
   fast_check_every: 10s
   fast_refresh_s: "10"
   # "Battery life" (Advanced group, owner decision 9 Dec 2026): one number per level, in the order of the options
-  # Short, Medium, Long. Short is the behaviour from before the setting, so a board updated from older firmware
-  # changes nothing. Applied by sync_settings:
+  # Short, Medium, Long. Short is the behaviour from before the setting. The default is Long since 13 Dec 2026
+  # (owner decision), so a board updated from older firmware that never had the setting changed moves to Long.
+  # Applied by sync_settings:
   # - life_check_s: shortest gap between plane checks in seconds; a slower "Plane checks" value still wins.
   # - life_redraw_s: shortest gap between screen redraws in seconds; min_refresh_s wins when it is longer. Only
   #   the normal gap: a key press, a setting, a new featured plane, the OVER banner and the other urgent redraws
@@ -1106,7 +1107,10 @@ select:
     icon: mdi:battery
     entity_category: config
     options: ["Short", "Medium", "Long"]
-    initial_option: "Short"
+    # Long is the default (owner decision 13 Dec 2026). Only a board whose setting was never changed takes it:
+    # ESPHome saves the index on a change only and a saved index wins at start (template_select.h control() and
+    # setup_with_restore(), 2026.9.1), so a board where someone picked a level keeps that level across the update.
+    initial_option: "Long"
     optimistic: true
     restore_value: true
     on_value:
