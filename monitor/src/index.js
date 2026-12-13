@@ -3,10 +3,13 @@
 //                 JSON object (keys "check", "install", "auto", values 0 or 1) once when the owner left that board an
 //                 order on /status, else 204 (202 when not stored, 403 for a board id that is not enrolled)
 //   GET  /status  HTML table of the boards (HTTP Basic auth, any user name, password STATUS_PASSWORD)
+//   GET  /history ?id=<id>: the kept reports of one board as a battery chart and a table (same login and per-IP
+//                 counter as /status, linked from each row there). Unknown or bad id: 404.
 //   POST /update  "Update now": the board checks for an update once
 //   POST /install "Install": the board checks and installs the newest release once, even with its auto update off
 //   POST /auto    "Updates: by itself / only when I press Install": the board switches its own auto update once
-//   POST /forget  "Forget this board": deletes its report, orders and alert state (it is then refused until enrolled)
+//   POST /forget  "Forget this board": deletes its report, orders and alert state (it is then refused until enrolled).
+//                 The history sits inside the report record, so this deletes it too.
 //   POST /enrol   "Allow this board for 1 hour": the owner types the id of the new board (form field id); with
 //                 cancel=1 it takes that id off the waiting list again
 //                 All five are buttons of /status: same-origin only, then the same login (ownerPost()).
@@ -21,6 +24,13 @@
 // so a read-modify-write index could lose a board). "upd:<id>" holds the owner's pending orders for one board,
 // "al:<id>" the last state the cron mailed about and when, "enrol" the board ids the owner let in, each until when
 // ({"list":[{"id","until"}]}, at most ENROL_MAX).
+// History: the "hb:<id>" record also holds "h", one short entry per stored report, oldest first: [time in s, batt,
+// up_s, reset, wx_fail, pl_fail, rssi, free RAM in KB, sleep_s, fw]. It rides in the same put as the report, so it
+// costs no extra KV read or write. Only the newest HIST_MAX entries are kept (about 10 days at one report every
+// 30 min, under 60 KB per record). Only the Worker sets "h" ("h" is not in FIELDS, so a board that sends it gets a
+// 400), and it is cleaned on every write and read (cleanHist()), so a record from an older Worker or a damaged one
+// never breaks /hb, /status or the cron. Nothing is kept per entry that the report did not already hold: no caller
+// address, no country, no place.
 // Addresses: a report may hold the board's address inside its home network (body field "ip", only a private or
 // link-local IPv4 is kept), so the owner can find the settings page. The caller's public address is never stored.
 // KV free plan: 1,000 writes, 100,000 reads and 1,000 list requests a day (developers.cloudflare.com/kv/platform/
@@ -42,6 +52,7 @@ const UPD_BODY = 256; // the owner form bodies are "id=<id>" or "id=<id>&v=1", f
 const ENROL_MS = 60 * 60 * 1000; // "Allow this board for 1 hour"
 const ENROL_MAX = 5; // board ids waiting at once
 const ALERT_GAP_MS = 6 * 60 * 60 * 1000; // at most one alert mail per board and kind in this time
+const HIST_MAX = 480; // history entries kept per board, newest last (about 10 days at one report every 30 min)
 const ID_RE = /^[a-z0-9-]{1,32}$/;
 const FW_RE = /^[0-9A-Za-z.+_-]{1,32}$/;
 const RESET_RE = /^[A-Za-z_]{1,24}$/;
@@ -93,18 +104,22 @@ export default {
           ? "hb"
           : url.pathname === "/status" && request.method === "GET"
             ? "st"
-            : url.pathname === "/where" && request.method === "GET"
-              ? "wh"
-              : owner;
+            : url.pathname === "/history" && request.method === "GET"
+              ? "hi"
+              : url.pathname === "/where" && request.method === "GET"
+                ? "wh"
+                : owner;
       if (!route) return text(404, "not found");
       // Per caller IP first, before any secret is compared or KV is touched. The IP is only a counter key here,
-      // never stored. /status and the five owner buttons all check the status password, so they share ONE counter
-      // ("login:"): 10 password tries a minute per IP in all, not 10 per route. /hb and /where keep their own.
+      // never stored. /status, /history and the five owner buttons all check the status password, so they share ONE
+      // counter ("login:"): 10 password tries a minute per IP in all, not 10 per route. /hb and /where keep their own.
       const ip = request.headers.get("CF-Connecting-IP") || "unknown";
-      const counter = route === "st" || owner ? "login" : route;
+      const counter = route === "st" || route === "hi" || owner ? "login" : route;
       if (!(await allowed(env.IP_LIMIT, counter + ":" + ip))) return text(429, "slow down");
       if (route === "hb") return await heartbeat(request, env);
       if (route === "wh") return await where(request, env);
+      // Its own branch: without it /history would fall through to status() below
+      if (route === "hi") return await history(request, env, url);
       if (owner) return await ownerPost(request, env, url, owner);
       return await status(request, env);
     } catch (err) {
@@ -197,7 +212,11 @@ async function heartbeat(request, env) {
   // sleep_until: when the board said it wakes (0 = awake). A normal report clears it.
   const sleep_until = hb.sleep_s > 0 ? now + hb.sleep_s * 1000 : 0;
   const sleep_at = hb.sleep_s > 0 ? now : lastSleepAt;
-  await env.HB.put(key, JSON.stringify({ ...hb, received_at: now, country, sleep_until, sleep_at }));
+  // History: the cleaned old entries plus this report, cut to the newest HIST_MAX. Only this stored path adds an
+  // entry (never the 202, 403 or 429 answers above). "h" comes after the spread, so it is always the server's.
+  const entry = [Math.floor(now / 1000), hb.batt, hb.up_s, hb.reset, hb.wx_fail, hb.pl_fail, hb.rssi, Math.round(hb.heap / 1024), hb.sleep_s, hb.fw];
+  const h = [...cleanHist(last && last.h), entry].slice(-HIST_MAX);
+  await env.HB.put(key, JSON.stringify({ ...hb, received_at: now, country, sleep_until, sleep_at, h }));
   // Owner orders ("Update now", "Install", "Updates: by itself / only when I press Install" on the status page): the
   // board is told once, at its next stored report (never on the 202 paths above). All pending orders of this board
   // sit in one record "upd:<id>", so they go out merged in one reply, for example {"check":1,"auto":0}, at most
@@ -662,7 +681,7 @@ async function status(request, env) {
     }
     const forget = `<form method="post" action="/forget">${idField}<button>Forget this board</button></form>`;
     rows.push(
-      `<tr${cls}><td>${esc(id)}${tag}</td><td>${hb.ip ? esc(hb.ip) : "-"}</td>` +
+      `<tr${cls}><td>${esc(id)} <a href="/history?id=${esc(encodeURIComponent(id))}">History</a>${tag}</td><td>${hb.ip ? esc(hb.ip) : "-"}</td>` +
         `<td>${esc(new Date(hb.received_at).toISOString().replace("T", " ").slice(0, 16))} UTC</td><td>${esc(ago(age))}</td>` +
         `<td>${esc(hb.fw)}${rolled}${upd}</td><td>${updates}</td><td>${esc(ago(hb.up_s * 1000))}</td><td>${esc(hb.reset)}</td>` +
         `<td>${hb.wx_fail}</td><td>${hb.pl_fail}</td><td>${hb.batt < 0 ? "-" : hb.batt + " %"}</td>` +
@@ -690,8 +709,7 @@ async function status(request, env) {
   const alerts = alertsOn ? "Alert mails: on." : "Alert mails: <b>alerts off</b> (ALERT_TO, ALERT_FROM or the EMAIL binding not set).";
   const html =
     `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width">` +
-    `<title>Boards</title><style>body{font:14px system-ui,sans-serif;margin:1em}table{border-collapse:collapse}` +
-    `td,th{border:1px solid #ccc;padding:4px 8px;text-align:left}tr.quiet td{background:#fdd}tr.quiet b{color:#b00}tr.asleep td{background:#eef}b.rb{color:#b00}form{display:inline;margin-left:6px}</style>` +
+    `<title>Boards</title><style>${PAGE_STYLE}</style>` +
     `</head><body><h1>Boards</h1><p>${enrol}</p><p>${alerts}</p>` +
     `<table><tr><th>Board</th><th>Address</th><th>Last seen</th><th>Age</th><th>Firmware</th><th>Updates</th><th>Up</th>` +
     `<th>Last reset</th><th>Weather misses</th><th>Plane misses</th><th>Battery</th><th>Wi-Fi</th><th>Free RAM</th>` +
@@ -704,11 +722,161 @@ async function status(request, env) {
     `itself = it installs new releases on its own; on Install = only when Install is pressed. A board only ever ` +
     `installs a signed, newer release. "rolled back from" = its last update was rolled back, the board runs its earlier version again.</p>` +
     `<p>New boards: a board that has never reported is refused unless its id was typed above in the last hour. ` +
-    `Forget this board deletes its row; it is then refused like a new board.</p></body></html>`;
+    `Forget this board deletes its row; it is then refused like a new board.</p>` +
+    `<p>History shows the last ${HIST_MAX} stored reports of a board (battery, restarts, misses), about 10 days at one ` +
+    `report every 30 minutes. Forget this board deletes its history too.</p></body></html>`;
   return new Response(html, { status: 200, headers: pageHeaders() });
 }
 
-// Headers of the two HTML pages (/status and the Forget confirm page)
+// The style rules of /status, shared with /history so both pages look the same
+const PAGE_STYLE =
+  "body{font:14px system-ui,sans-serif;margin:1em}table{border-collapse:collapse}" +
+  "td,th{border:1px solid #ccc;padding:4px 8px;text-align:left}tr.quiet td{background:#fdd}tr.quiet b{color:#b00}" +
+  "tr.asleep td{background:#eef}b.rb{color:#b00}form{display:inline;margin-left:6px}";
+
+// The history of a record, cleaned: anything that is not a list gives [], then the newest HIST_MAX entries, then
+// only entries whose every value has the right type and range (the same rules validate() applies to a report).
+// Used on write and on read, so a record from an older Worker (no "h") or a damaged one never breaks anything, and
+// a value can only reach the page in a shape the Worker itself would have written.
+function cleanHist(h) {
+  if (!Array.isArray(h)) return [];
+  return h.slice(-HIST_MAX).filter(histEntryOk);
+}
+
+function histEntryOk(e) {
+  if (!Array.isArray(e) || e.length !== 10) return false;
+  const [t, batt, up_s, reset, wx_fail, pl_fail, rssi, heap_kb, sleep_s, fw] = e;
+  const num = (v, [lo, hi]) => Number.isInteger(v) && v >= lo && v <= hi;
+  return (
+    Number.isInteger(t) &&
+    t > 0 &&
+    num(batt, NUMS.batt) &&
+    num(up_s, NUMS.up_s) &&
+    num(wx_fail, NUMS.wx_fail) &&
+    num(pl_fail, NUMS.pl_fail) &&
+    num(rssi, NUMS.rssi) &&
+    num(heap_kb, [0, 1e5]) &&
+    num(sleep_s, [0, MAX_SLEEP_S]) &&
+    typeof reset === "string" &&
+    RESET_RE.test(reset) &&
+    typeof fw === "string" &&
+    FW_RE.test(fw)
+  );
+}
+
+// GET /history?id=<id>: the kept reports of one board. Read-only: one KV read, no write. Same login and per-IP
+// counter as /status. The id and the record are checked before any HTML is built. The entries are cleaned again on
+// read (cleanHist()) and every value on the page is escaped anyway, even those checked when they were written.
+async function history(request, env, url) {
+  if (!(await statusLogin(request, env))) return loginNeeded();
+  const id = url.searchParams.get("id");
+  if (typeof id !== "string" || !ID_RE.test(id)) return text(404, "not found");
+  const rec = await env.HB.get("hb:" + id, "json");
+  if (!rec || typeof rec !== "object") return text(404, "not found");
+  const h = cleanHist(rec.h);
+  const fw = typeof rec.fw === "string" ? rec.fw : "";
+  const country = typeof rec.country === "string" && rec.country ? rec.country : "-";
+  const T = 0, BATT = 1, UP = 2, RESET = 3, WX = 4, PL = 5, RSSI = 6, HEAP = 7, SLEEP = 8, FW = 9;
+  const GAP_S = 2 * 60 * 60;
+
+  // One rule for the notes and the summary count. A new boot is told apart by the boot time (time minus uptime),
+  // as the cron does: comparing uptimes alone misses a restart when the next report comes after a longer uptime
+  // than the last one had. A wake from the night deep sleep (reset "DEEPSLEEP") is a new boot but not a restart.
+  // "" = same boot (or the oldest entry), else "wake", "crash" or "restart".
+  const bootKind = (i) => {
+    if (i === 0) return "";
+    const e = h[i];
+    const prev = h[i - 1];
+    if (e[T] - e[UP] - (prev[T] - prev[UP]) <= BOOT_SLACK_MS / 1000) return "";
+    if (e[RESET] === "DEEPSLEEP") return "wake";
+    return CRASH_RESETS.has(e[RESET]) ? "crash" : "restart";
+  };
+
+  // Notes per entry, each compared with the entry before it in time (the oldest has none, so only its sleep note
+  // can apply). A wake inside its announced sleep plus 2 hours is not a gap: the board said it would be away.
+  const notes = h.map((e, i) => {
+    const out = [];
+    const prev = i > 0 ? h[i - 1] : null;
+    const kind = bootKind(i);
+    if (kind === "wake") out.push("woke from sleep");
+    else if (kind === "crash") out.push(`<b class="rb">restarted (${esc(e[RESET])})</b>`);
+    else if (kind === "restart") out.push("restarted");
+    if (e[SLEEP] > 0) out.push(esc(`going to sleep for ${Math.floor(e[SLEEP] / 3600)} h ${Math.floor((e[SLEEP] % 3600) / 60)} min`));
+    if (prev && e[T] - prev[T] > GAP_S && !(prev[SLEEP] > 0 && e[T] <= prev[T] + prev[SLEEP] + GAP_S)) {
+      out.push(esc("gap of " + ago((e[T] - prev[T]) * 1000)));
+    }
+    return out.join(", ");
+  });
+
+  // Summary (wakes from sleep are not counted as restarts)
+  let restarts = 0;
+  let crashes = 0;
+  for (let i = 1; i < h.length; i++) {
+    const kind = bootKind(i);
+    if (kind === "crash" || kind === "restart") restarts++;
+    if (kind === "crash") crashes++;
+  }
+  const withBatt = h.filter((e) => e[BATT] >= 0);
+  const battText = withBatt.length
+    ? `${withBatt[0][BATT]} % at the oldest reading, ${withBatt[withBatt.length - 1][BATT]} % at the newest`
+    : "no reading";
+  const summary = h.length
+    ? `Reports kept: ${h.length}, since ${when(h[0][T] * 1000)}. Restarts: ${restarts} (after a crash: ${crashes}), not counting wakes from sleep. Battery: ${battText}.`
+    : "No reports kept yet.";
+
+  // Battery chart: x by time from the oldest to the newest entry, y 0 to 100 %. Only finite numbers are written.
+  const X0 = 40, X1 = 590, Y0 = 10, Y1 = 130;
+  const span = h.length > 1 ? Math.max(1, h[h.length - 1][T] - h[0][T]) : 1;
+  const pts = [];
+  for (const e of withBatt) {
+    const x = X0 + ((e[T] - h[0][T]) / span) * (X1 - X0);
+    const y = Y1 - (e[BATT] / 100) * (Y1 - Y0);
+    if (Number.isFinite(x) && Number.isFinite(y)) pts.push(x.toFixed(1) + "," + y.toFixed(1));
+  }
+  let chart;
+  if (pts.length < 2) chart = "<p>Not enough readings yet</p>";
+  else {
+    const grid = [0, 50, 100]
+      .map((p) => {
+        const y = (Y1 - (p / 100) * (Y1 - Y0)).toFixed(1);
+        return (
+          `<line x1="${X0}" y1="${y}" x2="${X1}" y2="${y}" stroke="#ddd" stroke-width="1"/>` +
+          `<text x="${X0 - 4}" y="${y}" font-size="10" fill="#666" text-anchor="end" dominant-baseline="middle">${p} %</text>`
+        );
+      })
+      .join("");
+    chart =
+      `<svg viewBox="0 0 600 140" width="100%" role="img" aria-label="Battery percent over time">${grid}` +
+      `<polyline points="${pts.join(" ")}" fill="none" stroke="#2a6" stroke-width="1.5"/></svg>`;
+  }
+
+  // Table, newest first
+  const rows = [];
+  for (let i = h.length - 1; i >= 0; i--) {
+    const e = h[i];
+    const fwCell = esc(e[FW]) + (e[FW] !== fw ? esc(" (differs from latest)") : "");
+    rows.push(
+      `<tr><td>${esc(when(e[T] * 1000).slice(0, 16))}</td><td>${e[BATT] < 0 ? "-" : esc(e[BATT] + " %")}</td>` +
+        `<td>${esc(ago(e[UP] * 1000))}</td><td>${esc(e[RESET])}</td><td>${fwCell}</td><td>${esc(e[WX])}</td>` +
+        `<td>${esc(e[PL])}</td><td>${esc(e[RSSI] + " dBm")}</td><td>${esc(e[HEAP] + " KB")}</td><td>${notes[i]}</td></tr>`,
+    );
+  }
+
+  const html =
+    `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width">` +
+    `<title>History ${esc(id)}</title><style>${PAGE_STYLE}svg{max-width:600px;display:block}</style></head><body>` +
+    `<h1>${esc(id)}</h1><p><a href="/status">Boards</a></p>` +
+    `<p>Latest firmware ${esc(fw || "-")}, country ${esc(country)}.</p>` +
+    `<p>${esc(summary)}</p>${chart}` +
+    `<table><tr><th>Time (UTC)</th><th>Battery</th><th>Up</th><th>Last reset</th><th>Firmware</th>` +
+    `<th>Weather misses</th><th>Plane misses</th><th>Wi-Fi</th><th>Free RAM</th><th>Note</th></tr>` +
+    `${rows.join("") || '<tr><td colspan="10">No reports kept yet</td></tr>'}</table>` +
+    `<p>One entry per stored report. The newest ${HIST_MAX} are kept (about 10 days at one every 30 minutes). ` +
+    `Forget this board on the Boards page deletes them. Times are UTC.</p></body></html>`;
+  return new Response(html, { status: 200, headers: pageHeaders() });
+}
+
+// Headers of the HTML pages (/status, /history and the Forget confirm page)
 function pageHeaders() {
   return {
     ...SAFE_HEADERS,
