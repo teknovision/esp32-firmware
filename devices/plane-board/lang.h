@@ -4,6 +4,7 @@
 // Every text a person reads on the screen goes through LT() or a function below at draw time, so a language switch
 // redraws everything in the new language without a new network request. Globals keep codes, never these texts.
 #pragma once
+#include <cmath>
 #include <cstdint>
 #include <cstdio>
 #include <string>
@@ -34,6 +35,39 @@ inline const char *pb_compass(int i) {
   static const char *const de[] = {"N", "NO", "O", "SO", "S", "SW", "W", "NW"};
   i = ((i % 8) + 8) % 8;
   return pb_lang == 1 ? de[i] : en[i];
+}
+
+// Compass point 0..7 of a direction of flight in degrees, -1 when there is none (NAN). Shared by the drawing and
+// the redraw signature, so the arrow and the check agree.
+inline int pb_track_point(float deg) {
+  if (!(deg >= 0.0f && deg < 360.0f)) return -1;
+  return ((int) floorf((deg + 22.5f) / 45.0f)) % 8;
+}
+
+// Climb or descent of a plane as shown: metres per second with one decimal at most ("3", "12,5" in German), from
+// feet per minute. Empty for level flight (150 ft/min or less either way, about 0.8 m/s) or no value: no mark then.
+inline std::string pb_vrate_text(float ft_min) {
+  if (!(ft_min > 150.0f || ft_min < -150.0f)) return "";
+  const int tenths = (int) lroundf(fabsf(ft_min) * 0.00508f * 10.0f);
+  char b[16];
+  if (tenths % 10 == 0) snprintf(b, sizeof(b), "%d m/s", tenths / 10);
+  else snprintf(b, sizeof(b), pb_lang == 1 ? "%d,%d m/s" : "%d.%d m/s", tenths / 10, tenths % 10);
+  return b;
+}
+
+// Country of a plane's owner on a German board (adsbdb sends English names): the German name for the countries
+// near the board's home, else the two letter ISO code itself, which reads the same in both languages. Empty when the
+// code is not two capitals A to Z.
+inline std::string pb_country_de(const std::string &iso) {
+  if (iso.size() != 2 || iso[0] < 'A' || iso[0] > 'Z' || iso[1] < 'A' || iso[1] > 'Z') return "";
+  static const char *const tab[][2] = {
+      {"CH", "Schweiz"},      {"DE", "Deutschland"}, {"AT", "Österreich"},    {"FR", "Frankreich"}, {"IT", "Italien"},
+      {"LI", "Liechtenstein"}, {"GB", "Großbritannien"}, {"US", "USA"},        {"NL", "Niederlande"}, {"BE", "Belgien"},
+      {"LU", "Luxemburg"},    {"ES", "Spanien"},     {"PL", "Polen"},         {"CZ", "Tschechien"}, {"DK", "Dänemark"},
+      {"SE", "Schweden"},     {"NO", "Norwegen"}};
+  for (auto &t : tab)
+    if (iso == t[0]) return t[1];
+  return iso;
 }
 
 // Short day name, 0 = Sunday (Sakamoto's formula in parse_weather)

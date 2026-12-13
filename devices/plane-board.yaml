@@ -79,7 +79,7 @@ substitutions:
   where_url: "https://board-heartbeat.mgwmczb9hk.workers.dev/where"
   # A quiet moment for a request to our Worker (C++ expression, used by the wait and again right before the
   # request, because a wait_until that times out still goes on to the next action, core/base_automation.h:535-549
-  # in 2026.9.1): booted, Wi-Fi up, no plane, weather, route, place or setting script running, and 3 to 18 s after
+  # in 2026.9.1): booted, Wi-Fi up, no plane, weather, route, owner, place or setting script running, and 3 to 18 s after
   # a plane check (with checks 30 s or more apart the next one is then at least 12 s away; in fast mode, checks 10 s
   # apart leave a 3 to 10 s window, and a heartbeat there can delay the next fast check by up to its own time) or
   # 45 s or more since one (between slower plane checks, where a request only delays the next check by its own 10 s
@@ -87,7 +87,7 @@ substitutions:
   quiet_ok: >-
     (id(booted) && wifi::global_wifi_component->is_connected() &&
     !id(fetch).is_running() && !id(fetch_weather).is_running() && !id(fetch_weather_if_due).is_running() &&
-    !id(setting_changed).is_running() && !id(lookup_route).is_running() && !id(geocode).is_running() &&
+    !id(setting_changed).is_running() && !id(lookup_route).is_running() && !id(lookup_owner).is_running() && !id(geocode).is_running() &&
     ([]() { const uint32_t g = id(fetch_last_ms) == 0 ? UINT32_MAX : millis() - id(fetch_last_ms);
     return (g >= 3000 && g <= 18000) || g >= 45000; })())
   # When a heartbeat may run: a quiet moment and no place guess waiting or asking. The heartbeat gives way to the
@@ -173,6 +173,9 @@ esphome:
     - plane-board/fwguard.h
     - plane-board/placerule.h
     - plane-board/lang.h
+    # Type table (made by make-typeclass.py) and the picture and radar mark rule that reads it
+    - plane-board/typeclass.h
+    - plane-board/silclass.h
   # No on_boot here: it would merge into the common file's on_boot and move its first redraw before the display
   # exists (that crashed twice at boot on 2026-11-30). The keys set themselves up on the first 20 ms tick instead.
 

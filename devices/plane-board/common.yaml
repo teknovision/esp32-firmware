@@ -118,17 +118,10 @@ substitutions:
   # question mark, control characters a space. Used by parse_route and parse_planes.
   fold_ascii: >-
     ([](const std::string &in) -> std::string { static const char *tab = "AAAAAAACEEEEIIIIDNOOOOOxOUUUUYTsaaaaaaaceeeeiiiidnooooo/ouuuuyty" "AaAaAaCcCcCcCcDdDdEeEeEeEeEeGgGgGgGgHhHhIiIiIiIiIiIiJjKkkLlLlLlLlLlNnNnNnnNnOoOoOoOoRrRrRrSsSsSsSsTtTtTtUuUuUuUuUuUuWwYyYZzZzZzs"; std::string out; for (size_t i = 0; i < in.size(); i++) { uint8_t c = in[i]; if (c < 0x80) { out += c < 0x20 ? ' ' : (char) c; continue; } uint32_t cp = 0; int more = 0; if ((c & 0xE0) == 0xC0) { cp = c & 0x1F; more = 1; } else if ((c & 0xF0) == 0xE0) { cp = c & 0x0F; more = 2; } else if ((c & 0xF8) == 0xF0) { cp = c & 0x07; more = 3; } for (int j = 0; j < more && i + 1 < in.size(); j++) cp = (cp << 6) | (in[++i] & 0x3F); if (cp == 0xC4 || cp == 0xD6 || cp == 0xDC || cp == 0xDF || cp == 0xE4 || cp == 0xF6 || cp == 0xFC) { out += (char) (0xC0 | (cp >> 6)); out += (char) (0x80 | (cp & 0x3F)); } else if (cp >= 0xC0 && cp < 0x180) out += tab[cp - 0xC0]; else if (cp == 0x2019 || cp == 0x2018) out += '\''; else if (cp == 0x2013 || cp == 0x2014) out += '-'; else out += '?'; } return out; })
-  # Which list of plane types a type code is in (layout spec 12.1), as one number: 0 A320 family, 1 737 family, 2
-  # A380, 3 four engine heavies, 4 twin engine heavies, 5 regional airliners, 6 swept wing business jets, 7 straight
-  # wing business jets, 8 turboprop airliners, 9 small twins, 10 helicopters, 11 single engine, -1 in no list. The
-  # silhouette (pick_silhouette) and the radar mark (kind_of_class) both read it, so the two can never disagree.
-  type_class: >-
-    ([](const std::string &t) -> int { auto is = [&](std::initializer_list<const char *> ps) {
-    for (auto p : ps) if (t.rfind(p, 0) == 0) return true; return false; };
-    if (is({"A318", "A319", "A320", "A321", "A19N", "A20N", "A21N"})) return 0; if (is({"B731", "B732", "B733", "B734", "B735", "B736", "B737", "B738", "B739", "B37M", "B38M", "B39M", "B3XM"})) return 1; if (is({"A388"})) return 2; if (t == "C17" || is({"B74", "A34", "A124", "IL76", "IL96", "B52", "C5M", "C130", "A400", "K35R", "E3TF"})) return 3; if (is({"A30", "A310", "A33", "A35", "B75", "B76", "B77", "B78", "MD11", "DC10", "A3ST", "A332", "KC2"})) return 4; if (is({"E170", "E175", "E190", "E195", "E75L", "E75S", "E290", "E295", "BCS1", "BCS3", "F100", "F70", "B712", "RJ70", "RJ85", "RJ1H", "SU95", "MD8", "MD90", "B721", "B722"})) return 5; if (is({"CRJ", "CL30", "CL35", "CL60", "GLEX", "GL5T", "GL7T", "GLF", "GA5C", "GA6C", "GA7C", "GA8C", "G150", "G280", "FA10", "FA20", "FA50", "FA5X", "FA6X", "FA7X", "FA8X", "F2TH", "F900", "E35L", "E545", "E550", "E55P", "LJ", "C680", "C68A", "C700", "C750", "H25", "HDJT", "PC24"})) return 6; if (is({"C500", "C501", "C510", "C525", "C526", "C25A", "C25B", "C25C", "C25M", "C550", "C551", "C55B", "C560", "C56X", "C650", "BE40", "PRM1", "E50P", "SF50", "EA50"})) return 7; if (is({"AT43", "AT44", "AT45", "AT46", "AT72", "AT73", "AT75", "AT76", "DH8", "SF34", "SB20", "D328", "JS31", "JS32", "JS41", "F27", "F50", "SW4", "B190", "CL2T", "DHC7"})) return 8; if (is({"BE10", "BE20", "BE30", "BE50", "BE55", "BE56", "BE58", "BE60", "BE76", "BE95", "BE99", "BE9L", "BE9T", "B350", "PA23", "PA30", "PA31", "PA34", "PA44", "PA60", "P68", "DA42", "DA62", "C303", "C310", "C320", "C335", "C340", "C402", "C404", "C411", "C414", "C421", "C425", "C441", "DHC6", "PC6T"})) return 9; if (is({"EC20", "EC25", "EC30", "EC35", "EC45", "EC55", "EC75", "H120", "H125", "H130", "H135", "H145", "H155", "H160", "H175", "H500", "AS32", "AS3B", "AS50", "AS55", "AS65", "A109", "A119", "A129", "A139", "A149", "A169", "A189", "B06", "B407", "B412", "B427", "B429", "B430", "R22", "R44", "R66", "S76", "S92", "BK17", "NH90", "EXPL", "MD52", "MD60", "G2CA", "CABR", "UH1"})) return 10; if (is({"C150", "C152", "C162", "C170", "C172", "C175", "C177", "C180", "C182", "C185", "C195", "C205", "C206", "C207", "C208", "C210", "C72R", "C77R", "P210", "PA18", "PA22", "PA24", "PA25", "PA28", "PA32", "PA38", "PA46", "P28", "P32", "P46", "DA20", "DA40", "DA50", "SR20", "SR22", "S22T", "M20", "BE23", "BE24", "BE33", "BE35", "BE36", "PC6", "PC7", "PC9", "PC12", "PC21", "TBM", "DR40", "DV20", "AAT3", "TB10", "TB20", "TB21", "RV", "G115", "GA8"})) return 11; return -1; })
-  # The radar mark of a type list: 0 jet (the triangle), 1 propeller plane (turboprop airliners, small twins, single
-  # engine), 2 helicopter, -1 type in no list (then the emitter category decides, in parse_planes)
-  kind_of_class: "([](int c) -> int { return c < 0 ? -1 : c == 10 ? 2 : (c == 8 || c == 9 || c == 11) ? 1 : 0; })"
+  # The picture and the radar mark of a plane come from one function, pb_pic in plane-board/silclass.h (13 Dec 2026):
+  # the type table (typeclass.h, made by make-typeclass.py), the hand-made type lists of layout spec 12.1 as a
+  # refinement, then the emitter category. The big picture (pick_silhouette) and the mark (parse_planes) both read it,
+  # so the two can never disagree. In a header so a computer test can run the same code.
   # "Last plane nearby" (layout spec section 9.1): the planes part would otherwise say "No planes nearby" (no
   # featured plane, plane data present, not checking a wider range) and a snapshot of the last featured plane exists
   # that is at most 12 hours old. 12 hours, because below that a bare clock time cannot be read as the wrong day.
@@ -176,6 +169,23 @@ esphome:
     # After every setting has restored its saved value: copy them into the globals, then start
   - priority: -100
     then:
+      - lambda: |-
+          // One-time step of 13 Dec 2026 (owner decision): "Battery life" goes to Long once on every board. The
+          // select's default alone did not reach every board: a saved index wins at start (template_select.h
+          // setup_with_restore(), 2026.9.1), so a board where a level was ever picked kept it after the update.
+          // Its own flag in its own NVS preference, the way "plane-board fw seen" below is kept: set only after the
+          // level, both written in one sync. Later starts do nothing, so a level picked on the page afterwards stays.
+          // Runs before booted is true, so the select's on_value starts no sync_settings of its own; the
+          // sync_settings below applies Long before the first fetch. No redraw of its own, no restart, no wait.
+          // May be removed once every board has run a firmware that contains it.
+          auto pref = global_preferences->make_preference<uint32_t>(fnv1_hash("plane-board batt long once"), true);
+          uint32_t done = 0;
+          if (pref.load(&done) && done == 1) return;
+          id(set_batt_life).make_call().set_index(2).perform();
+          done = 1;
+          pref.save(&done);
+          global_preferences->sync();
+          ESP_LOGI("setup", "one-time step: Battery life set to Long");
       - lambda: 'id(booted) = true;'
       - lambda: |-
           // Was this start the first one after an update? The version last seen running is kept in its own NVS
@@ -354,6 +364,42 @@ globals:
     type: std::string
   - id: feat_mil
     type: bool
+  # Its emitter category ("A1", "B1", empty when it sends none, cut to 2): the picture is chosen at draw time
+  # (pb_pic), and a plane with no type code still gets one from its category
+  - id: feat_cat
+    type: std::string
+  # Its 24 bit address as 6 capital hex digits, empty for anything else (the list marks pseudo addresses with "~"):
+  # only such an address is ever sent to adsbdb for the owner
+  - id: feat_hex
+    type: std::string
+  # Climb (+) or descent (-) in feet per minute, from baro_rate, else geom_rate, held to +-9999; NAN = not sent.
+  # 9999 ft/min is 50.8 m/s, so the shown rate never grows past four characters ("12,5")
+  - id: feat_vrate
+    type: float
+    initial_value: "NAN"
+  # Direction of flight in degrees from north, from track, else true_heading; NAN = neither sent
+  - id: feat_trk
+    type: float
+    initial_value: "NAN"
+  # Owner per 24 bit address (feat_hex): "owner TAB country name TAB ISO code", "" = adsbdb does not know it or
+  # nothing usable. The twin of route_cache, for planes with no airline callsign (no route lookup): asked once per
+  # plane, kept between checks. Each featured plane costs one adsbdb request at most, a route or an owner.
+  - id: owner_cache
+    type: std::map<std::string, std::string>
+  # Addresses whose lookup failed for a passing reason: millis() of the next try (as route_retry)
+  - id: owner_retry
+    type: std::map<std::string, uint32_t>
+  - id: owner_asked
+    type: std::string
+  - id: owner_need
+    type: bool
+  - id: owner_body
+    type: const std::string *
+    initial_value: "nullptr"
+  - id: owner_code
+    type: int
+  - id: owner_demo_body
+    type: std::string
   # Route per callsign: "airline TAB from code TAB from city TAB to code TAB to city", "" = adsbdb does not know it.
   # Kept between checks so adsbdb is asked once per flight, not at every plane check.
   - id: route_cache
@@ -407,6 +453,8 @@ globals:
     type: std::string
   - id: last_mil
     type: bool
+  - id: last_cat            # its emitter category (feat_cat), kept like the type
+    type: std::string
   - id: status_text
     type: std::string
     initial_value: '"Waiting for the first check"'
@@ -417,7 +465,8 @@ globals:
   - id: demo_body
     type: std::string
   # Demo only: which made-up sky (0 the moving demo pair; 1 mixed kinds, 2 a private plane, 3 a helicopter, 4 a
-  # military aircraft, 5 planes without a type code; layout spec 12.5) and the millis() it started, so its planes move
+  # military aircraft, 5 planes without a type code; layout spec 12.5; 6, 7, 8, 10 and 11 one plane each for the
+  # pictures and the climb and direction marks, see fetch) and the millis() it started, so its planes move
   - id: demo_sky
     type: int
     initial_value: "0"
@@ -1210,7 +1259,8 @@ text_sensor:
     id: place2_show
     name: "Second place"
     icon: mdi:map-marker-plus
-  # Credits on the settings page. adsb.fi asks to be cited with a link to its home page.
+  # Credits on the settings page. adsb.fi asks to be cited with a link to its home page. 253 characters, under the
+  # 255 a state may hold in Home Assistant (MAX_LENGTH_STATE_STATE, homeassistant/const.py).
   - platform: template
     id: credits
     name: "Plane data"
@@ -1218,8 +1268,9 @@ text_sensor:
     entity_category: diagnostic
     update_interval: 24h
     lambda: |-
-      return {"Planes: adsb.fi (https://adsb.fi), fallback adsb.lol. Routes: adsbdb.com. "
-              "Weather: Open-Meteo, MeteoSwiss, DWD. Logos: soaringsymbols.org, trademarks of the airlines."};
+      return {"Planes: adsb.fi (https://adsb.fi), fallback adsb.lol. Routes and owners: adsbdb.com. "
+              "Weather: Open-Meteo, MeteoSwiss, DWD. Logos: soaringsymbols.org, trademarks of the airlines. "
+              "Types: tar1090-db (github.com/wiedehopf/tar1090-db), originally Mictronics."};
   - platform: template
     id: geo_status
     name: "Last lookup"
@@ -1295,6 +1346,8 @@ image:
       - { id: sil_twin_small, file: plane-silhouettes/twin_small.png }
       - { id: sil_cessna, file: plane-silhouettes/cessna.png }
       - { id: sil_helicopter, file: plane-silhouettes/helicopter.png }
+      - { id: sil_glider, file: plane-silhouettes/glider.png }
+      - { id: sil_balloon, file: plane-silhouettes/balloon.png }
       # Small copies of the airliner for the "Waking up" and "Updating" picture (sun_plane), one per box size.
       # Images cannot be scaled at run time; resize keeps the aspect ratio (nearest pixel for this 1-bit file).
       - { id: sil_airliner_32, file: plane-silhouettes/airliner.png, resize: 32x32 }
@@ -2071,15 +2124,19 @@ display:
       }
 
       // ---------- planes ----------
-      // ICAO type code -> picture. Full codes where a short prefix would catch other kinds
-      // (C17 is a jet transport, GA8 a single prop, PA32 and BE35 singles). Generic airliner when unsure.
-      auto pick_silhouette = [&](const std::string &t) -> image::Image * {
-        // The lists live in the type_class substitution, shared with the radar mark (layout spec 12.1)
-        image::Image *const by_class[12] = {id(sil_a320), id(sil_b738), id(sil_a380), id(sil_heavy_4e), id(sil_heavy_2e),
-                                            id(sil_airliner), id(sil_jet_swept), id(sil_jet_nonswept), id(sil_twin_large),
-                                            id(sil_twin_small), id(sil_helicopter), id(sil_cessna)};
-        const int c = ${type_class}(t);
-        return c < 0 ? id(sil_airliner) : by_class[c];
+      // Type code and emitter category -> picture (pb_pic in silclass.h, shared with the radar mark). nullptr when
+      // nothing is known about the plane: then no picture is drawn, since an airliner would only be a guess.
+      auto pick_silhouette = [&](const std::string &t, const std::string &cat) -> image::Image * {
+        image::Image *const by_pic[14] = {id(sil_a320), id(sil_b738), id(sil_a380), id(sil_heavy_4e), id(sil_heavy_2e),
+                                          id(sil_airliner), id(sil_jet_swept), id(sil_jet_nonswept), id(sil_twin_large),
+                                          id(sil_twin_small), id(sil_helicopter), id(sil_cessna), id(sil_glider), id(sil_balloon)};
+        const int p = pb_pic(t, cat);
+        return p < 0 || p > 13 ? nullptr : by_pic[p];
+      };
+      // The 130 px picture at (x, y), or nothing: the text beside it keeps its place either way
+      auto silhouette = [&](int x, int y) {
+        image::Image *im = pick_silhouette(id(feat_type), id(feat_cat));
+        if (im != nullptr) it.image(x, y, im, ink, paper);
       };
 
       // Route text is only looked up for ICAO airline callsigns: 3 letters, a digit, then up to 4 capitals or digits
@@ -2117,6 +2174,21 @@ display:
         if (id(route_retry).count(id(feat_callsign))) return LT("Route lookup failed, trying again later", "Routensuche gescheitert, neuer Versuch");
         return LT("Looking up the route...", "Route wird gesucht...");
       };
+      // Owner and home country of the featured plane (lookup_owner): "GlobeAir AG, Austria", the country alone when
+      // the owner is unknown, empty when nothing is known, the lookup is pending or failed, or the plane gets a route
+      // row instead (airline callsign) or its MILITARY tag. German boards name the country from lang.h.
+      const std::string owner_txt = [&]() -> std::string {
+        if (id(feat_flight).empty() || id(feat_hex).empty() || id(feat_mil) || callsign_ok(id(feat_callsign))) return "";
+        auto oc = id(owner_cache).find(id(feat_hex));
+        if (oc == id(owner_cache).end() || oc->second.empty()) return "";
+        const std::string &v = oc->second;
+        const size_t t1 = v.find('\t'), t2 = t1 == std::string::npos ? std::string::npos : v.find('\t', t1 + 1);
+        if (t2 == std::string::npos) return "";
+        const std::string owner = v.substr(0, t1);
+        const std::string country = pb_lang == 1 ? pb_country_de(v.substr(t2 + 1)) : v.substr(t1 + 1, t2 - t1 - 1);
+        if (owner.empty()) return country;
+        return country.empty() ? owner : owner + ", " + country;
+      }();
       auto when_text = [&](bool with_at) -> std::string {
         int s = id(feat_over_s);
         std::string at = (with_at && !id(feat_over_at).empty()) ? LT(", at ", ", um ") + id(feat_over_at) : "";
@@ -2155,9 +2227,10 @@ display:
       };
       // Line 2 of a plane without an airline: the flight (or, when the flight is the registration without its
       // dashes, the registration as written) and the type. With no description the flight is the title, so line 2
-      // is the type alone, as before.
+      // is the type alone, as before, and empty when there is no type either ("-" is the stored stand-in for none):
+      // a lone dash there reads as a fault (13 Dec 2026).
       auto line2_of = [](const std::string &flight, const std::string &type, const std::string &desc, const std::string &reg) -> std::string {
-        if (desc.empty()) return type;
+        if (desc.empty()) return type == "-" ? std::string() : type;
         std::string plain;
         for (char ch : reg) if (ch != '-') plain += ch;
         return (!reg.empty() && plain == flight ? reg : flight) + "   " + type;
@@ -2172,10 +2245,10 @@ display:
         it.print(x + 10, y + 3, id(f_small_bold), ink, LT("MILITARY", "MILITÄR"));
         return w;
       };
-      // Does a plane without an airline get the row under its name: its route, the MILITARY tag, or (an airline
-      // flight number only, live) the route note. Else the stack closes up.
+      // Does a plane without an airline get the row under its name: its route, the MILITARY tag, (an airline flight
+      // number only, live) the route note, or (live) its owner and country. Else the stack closes up.
       auto has_row = [&](const std::string &cs, const std::vector<std::string> &rp, bool live, bool mil) {
-        return !rp.empty() || mil || (live && callsign_ok(cs));
+        return !rp.empty() || mil || (live && (callsign_ok(cs) || !owner_txt.empty()));
       };
       auto plane_head_of = [&](int y0, const std::string &cs, const std::string &flight, const std::string &type,
                                const std::vector<std::string> &rp, bool live, const std::string &desc,
@@ -2199,6 +2272,9 @@ display:
               }
             } else if (live && callsign_ok(cs)) {
               it.print(16, ry + 12, id(f_small_bold), ink, route_note());
+            } else if (live && !owner_txt.empty()) {
+              // Owner and country in the route note's place, cut to the column
+              it.print(16, ry + 12, id(f_small_bold), ink, fit(owner_txt, id(f_small_bold), aw).c_str());
             }
             return;
           }
@@ -2240,6 +2316,41 @@ display:
       auto stat = [&](int x, int y, const char *label, const std::string &value, font::Font *vf) {
         it.print(x, y, id(f_small), ink, label);
         it.print(x, y + 21, vf, ink, value.c_str());
+      };
+      // Climb or descent and direction of flight beside the Height and Speed values (13 Dec 2026): a drawn mark (no
+      // font glyph: the fonts hold no arrows) and a 20 px text on the value's baseline. x: right end of the value,
+      // y: top of the value line, xmax: right edge of the room. Nothing when there is no value, and nothing when the
+      // whole addition would pass xmax, so it never runs into the next column.
+      // Measured with the display's text bounds (13 Dec 2026): in landscape the longest cases end at x 378 ("12497 m",
+      // 12 px mark, "12,5 m/s") and 357 ("1050 km/h", arrow, "NW") of 380. The portrait planes view stacks the three
+      // values like landscape so they fit there too (to 464); its old two-column rows (Height at 168, Speed at 320)
+      // cannot hold them, so where that layout remains the marks are left out. The combined views hold one facts line
+      // of up to 348 px ("A333, 12497 m, 1050 km/h, 12,5 km SO" of 364 and 448): only the climb triangle goes there.
+      const std::string vrate_txt = pb_vrate_text(id(feat_vrate));
+      const int trk_pt = pb_track_point(id(feat_trk));
+      auto add_w = [&](const std::string &t) { return t.empty() ? 0 : 8 + 12 + 5 + text_w(t, id(f_small)); };
+      auto climb_mark = [&](int x, int y, int xmax) {
+        if (vrate_txt.empty() || x + add_w(vrate_txt) > xmax) return;
+        const int base = y + id(f_mid)->get_baseline(), mx = x + 8;
+        // A filled triangle 12 wide and 11 high, standing on the baseline: point up for a climb, down for a descent
+        if (id(feat_vrate) > 0) it.filled_triangle(mx, base, mx + 12, base, mx + 6, base - 11, ink);
+        else it.filled_triangle(mx, base - 11, mx + 12, base - 11, mx + 6, base, ink);
+        it.print(mx + 12 + 5, base, id(f_small), ink, TextAlign::BASELINE_LEFT, vrate_txt.c_str());
+      };
+      auto dir_mark = [&](int x, int y, int xmax) {
+        if (trk_pt < 0) return;
+        const std::string pt = pb_compass(trk_pt);
+        if (x + add_w(pt) > xmax) return;
+        const int base = y + id(f_mid)->get_baseline();
+        // An arrow in a 12 px box centred 6 px above the baseline, pointing like the plane on the north-up radar,
+        // at the compass point that the text names (45 degree steps, so arrow and text always agree)
+        const float a = trk_pt * 45.0f * M_PI / 180.0f, ux = sinf(a), uy = -cosf(a), nx = -uy, ny = ux;
+        const float cx = x + 8 + 6, cy = base - 6;
+        for (float o : {-0.5f, 0.5f})
+          it.line(lroundf(cx - ux * 6 + nx * o), lroundf(cy - uy * 6 + ny * o), lroundf(cx + ux * 1 + nx * o), lroundf(cy + uy * 1 + ny * o), ink);
+        it.filled_triangle(lroundf(cx + ux * 6), lroundf(cy + uy * 6), lroundf(cx + nx * 4.5f), lroundf(cy + ny * 4.5f),
+                           lroundf(cx - nx * 4.5f), lroundf(cy - ny * 4.5f), ink);
+        it.print(x + 8 + 12 + 5, base, id(f_small), ink, TextAlign::BASELINE_LEFT, pt.c_str());
       };
       char alt_s[16], kmh_s[16], away_s[24];
       snprintf(alt_s, sizeof(alt_s), "%d m", id(feat_alt_m));
@@ -2774,10 +2885,27 @@ display:
           const std::string at = portrait ? when_text(true) : id(feat_over_at).empty() ? when_text(false) : LT("at ", "um ") + id(feat_over_at);
           it.print(x1 - 12, y + bar_dy + (bar_h - 20) / 2, id(f_small_bold), paper, TextAlign::TOP_RIGHT, at.c_str());
         } else {
-          // Without an airline the type already stands on line 2
-          std::string facts = airline_known(id(feat_callsign), part) ? id(feat_type) : std::string();
-          for (const char *v : {alt_s, kmh_s, away_s}) facts += (facts.empty() ? "" : ", ") + std::string(v);
-          it.print(16, y + (portrait ? 66 : 74), id(f_small), ink, fit(facts, id(f_small), w).c_str());
+          // Without an airline the type already stands on line 2. After the height the climb or descent triangle
+          // alone (13 Dec 2026): the line has no room for the rate or the direction. None in level flight (same
+          // 150 ft/min limit as the rate text), and none when the line would not fit whole with it.
+          const bool al = airline_known(id(feat_callsign), part);
+          const std::string head = (al ? id(feat_type) + ", " : std::string()) + alt_s;
+          const std::string tail = std::string(", ") + kmh_s + ", " + away_s;
+          const int fy = y + (portrait ? 66 : 74), hw = text_w(head, id(f_small));
+          if (!vrate_txt.empty() && hw + 4 + 10 + text_w(tail, id(f_small)) <= w) {
+            it.print(16, fy, id(f_small), ink, head.c_str());
+            // 10 wide and 9 high, standing on the baseline: point up for a climb, down for a descent
+            const int base = fy + id(f_small)->get_baseline(), mx = 16 + hw + 4;
+            if (id(feat_vrate) > 0) it.filled_triangle(mx, base, mx + 10, base, mx + 5, base - 9, ink);
+            else it.filled_triangle(mx, base - 9, mx + 10, base - 9, mx + 5, base, ink);
+            it.print(mx + 10, fy, id(f_small), ink, tail.c_str());
+          } else {
+            it.print(16, fy, id(f_small), ink, fit(head + tail, id(f_small), w).c_str());
+          }
+          // Landscape only: the owner and country in the free room under the facts line, for a plane with no airline
+          // (so no logo and no route), cut before the divider at x 388. Portrait has no room under its facts line.
+          if (!portrait && !al && !owner_txt.empty())
+            it.print(16, y + 96, id(f_small), ink, fit(owner_txt, id(f_small), w).c_str());
         }
       };
       // Next days in cells for the combined views: name, icon 40, "high/low", and in landscape the bare rain chance.
@@ -2865,9 +2993,11 @@ display:
           const bool row = has_row(id(feat_callsign), part, true, id(feat_mil));
           const int y0 = 16 + dy + (row ? 0 : 32), top = y0 + (row ? 166 : 84);
           plane_head(y0);
-          it.image(16, top + 21, pick_silhouette(id(feat_type)), ink, paper);
+          silhouette(16, top + 21);
           stat(168, top, LT("Height", "Höhe"), alt_s, id(f_mid));
+          climb_mark(168 + text_w(alt_s, id(f_mid)), top + 21, 380);
           stat(168, top + 60, LT("Speed", "Tempo"), kmh_s, id(f_mid));
+          dir_mark(168 + text_w(kmh_s, id(f_mid)), top + 81, 380);
           stat(168, top + 120, LT("Away", "Entfernt"), away_s, id(f_mid));
           if (pl_over) {
             it.filled_rectangle(16, 384, 364, 80, ink);
@@ -2876,9 +3006,11 @@ display:
           }
         } else if (!id(feat_flight).empty()) {
           plane_head(16 + dy);
-          it.image(16, 219 + dy, pick_silhouette(id(feat_type)), ink, paper);
+          silhouette(16, 219 + dy);
           stat(168, 198 + dy, LT("Height", "Höhe"), alt_s, id(f_mid));
+          climb_mark(168 + text_w(alt_s, id(f_mid)), 219 + dy, 380);
           stat(168, 258 + dy, LT("Speed", "Tempo"), kmh_s, id(f_mid));
+          dir_mark(168 + text_w(kmh_s, id(f_mid)), 279 + dy, 380);
           stat(168, 318 + dy, LT("Away", "Entfernt"), away_s, id(f_mid));
           if (pl_over) {
             it.filled_rectangle(16, 384, 364, 80, ink);
@@ -2908,26 +3040,58 @@ display:
         range_corner(464, 16);
         it.line(16, 436, 464, 436, ink);
         const int dy = pl_over ? 0 : pl_last ? 6 : 18;
+        // Height, Speed and Away in three rows like landscape (13 Dec 2026), so the climb and direction marks fit
+        // after their values. The stack (head, then the rows) moves up as far as the rule allows (y0 440 at the
+        // highest, as before) to end above the bottom slot: the banner from y 728, "Last one over" from y 740, else
+        // the 16 px margin. Where it cannot, the two-column rows of before are drawn, without the marks: an airline,
+        // a route or the MILITARY tag (148 px head) with the banner or "Last one over", and the owner row with the
+        // banner (the rows need about 170 px).
+        const int rows3_h = 2 * 58 + 21 + id(f_mid)->get_height();
+        const int rows3_lim = pl_over ? 720 : pl_last ? 732 : 784;
+        auto rows3 = [&](int top) {
+          silhouette(16, top + (rows3_h - 130) / 2);
+          stat(168, top, LT("Height", "Höhe"), alt_s, id(f_mid));
+          climb_mark(168 + text_w(alt_s, id(f_mid)), top + 21, 464);
+          stat(168, top + 58, LT("Speed", "Tempo"), kmh_s, id(f_mid));
+          dir_mark(168 + text_w(kmh_s, id(f_mid)), top + 79, 464);
+          stat(168, top + 116, LT("Away", "Entfernt"), away_s, id(f_mid));
+        };
         if (!id(feat_flight).empty() && !airline_known(id(feat_callsign), part)) {
           // No airline (layout spec 12.3): y0 458 with the row under the name, 493 without, for an empty slot
           const bool row = has_row(id(feat_callsign), part, true, id(feat_mil));
+          // Head height above the three rows: name and line 2 (84), plus the owner or route note line (120), or a
+          // route block or the MILITARY tag with the registration, both ending near y0 + 138 like the airline head (148)
+          const int head3 = !part.empty() || id(feat_mil) ? 148 : row ? 120 : 84;
+          const int y3 = std::min((row ? 458 : 493) - (18 - dy), rows3_lim - rows3_h - head3);
+          if (y3 >= 440) {
+            plane_head(y3);
+            rows3(y3 + head3);
+          } else {
           const int y0 = (row ? 458 : 493) - (18 - dy), top = y0 + (row ? 166 : 84);
           plane_head(y0);
-          it.image(16, top - 2, pick_silhouette(id(feat_type)), ink, paper);
+          silhouette(16, top - 2);
           stat(168, top, LT("Height", "Höhe"), alt_s, id(f_mid));
           stat(320, top, LT("Speed", "Tempo"), kmh_s, id(f_mid));
           stat(168, top + 58, LT("Away", "Entfernt"), away_s, id(f_mid));
+          }
           if (pl_over) {
             it.filled_rectangle(16, 728, 448, 42, ink);
             it.print(28, 732, id(f_mid), paper, LT("OVER THE HOUSE", "ÜBER DEM HAUS"));
             it.print(452, 738, id(f_small_bold), paper, TextAlign::TOP_RIGHT, when_text(true).c_str());
           }
         } else if (!id(feat_flight).empty()) {
+          // Airline head: logo row, route codes and cities, 148 px to the rows (as before)
+          const int y3 = std::min(448 + dy, rows3_lim - rows3_h - 148);
+          if (y3 >= 448) {
+            plane_head(y3);
+            rows3(y3 + 148);
+          } else {
           plane_head(448 + dy);
-          it.image(16, 594 + dy, pick_silhouette(id(feat_type)), ink, paper);
+          silhouette(16, 594 + dy);
           stat(168, 596 + dy, LT("Height", "Höhe"), alt_s, id(f_mid));
           stat(320, 596 + dy, LT("Speed", "Tempo"), kmh_s, id(f_mid));
           stat(168, 654 + dy, LT("Away", "Entfernt"), away_s, id(f_mid));
+          }
           if (pl_over) {
             it.filled_rectangle(16, 728, 448, 42, ink);
             it.print(28, 732, id(f_mid), paper, LT("OVER THE HOUSE", "ÜBER DEM HAUS"));
@@ -3846,14 +4010,29 @@ script:
                   static const DP mix5[] = {
                       {"d0f100", "SWR123", "A333", JET, 5000, 160, 345, 1000, -1600}, {"d0f201", "HBKOL", "PA28", ",\"category\":\"A1\"", 3500, 90, 110, -2600, 1500},
                       {"d0f301", "HBZRG", "EC35", ",\"category\":\"A7\"", 2000, 60, 250, 2700, 2700}, {"d0f303", "SUI22", "F5", ",\"category\":\"A3\",\"dbFlags\":1", 9000, 300, 30, -1300, -3300}};
-                  static const DP priv = {"d0f400", "HBEWE", "BE23", ",\"category\":\"A1\",\"r\":\"HB-EWE\",\"desc\":\"BEECH 23 Sundowner\"", 3510, 100, 320, 4200, -2600};
+                  // Climbing at 600 ft/min ("3 m/s"); its owner comes from the canned adsbdb answer (lookup_owner)
+                  static const DP priv = {"d0f400", "HBEWE", "BE23", ",\"category\":\"A1\",\"r\":\"HB-EWE\",\"desc\":\"BEECH 23 Sundowner\",\"baro_rate\":600", 3510, 100, 320, 4200, -2600};
                   static const DP heli = {"d0f401", "HBZRF", "EC35", ",\"category\":\"A7\",\"r\":\"HB-ZRF\",\"desc\":\"EUROCOPTER EC-135\"", 2100, 113, 200, -3500, 4500};
                   static const DP gold = {"d0f402", "GOLD74", "B762", ",\"category\":\"A5\",\"dbFlags\":1,\"r\":\"17-46034\",\"desc\":\"Boeing KC-46A Pegasus\"", 24000, 421, 30, -4500, 2600};
                   static const DP nt1 = {"d0f501", "HBNT1", "", ",\"category\":\"A7\"", 2500, 80, 300, -6000, -9000};
                   static const DP nt2 = {"d0f502", "HBNT2", "", JET, 6000, 120, 135, 9000, 8000};
+                  // One plane each for the pictures and the climb and direction marks (13 Dec 2026): 6 a type in the
+                  // table but in no hand list (EV97, geom_rate only), 7 a glider, 8 no type with category A1, 10 no type
+                  // and no category (a "~" pseudo address, never looked up), 11 an airliner descending fast, the
+                  // longest texts ("12497 m", "12,5 m/s", "1050 km/h", "NW")
+                  static const DP typed = {"d0f601", "HBWYZ", "EV97", ",\"category\":\"A1\",\"r\":\"HB-WYZ\",\"desc\":\"EVEKTOR EV-97 Eurostar\",\"geom_rate\":-400", 2500, 90, 150, 3000, 2000};
+                  static const DP glider = {"d0f701", "HBSGL", "GLID", ",\"category\":\"B1\",\"r\":\"HB-SGL\",\"desc\":\"Glider\",\"baro_rate\":350", 4500, 55, 200, -2500, 3000};
+                  static const DP cat_a1 = {"d0f801", "HBNTA", "", ",\"category\":\"A1\"", 3000, 85, 100, 4000, -1500};
+                  static const DP bare = {"~1a2b3c", "HBNTB", "", JET, 5000, 100, 270, -3000, -2500};
+                  static const DP descent = {"d0fb01", "SWR123", "A333", ",\"category\":\"A5\",\"baro_rate\":-2460", 41000, 567, 315, 5000, -4000};
                   const int sk = id(demo_sky);
                   if (sk == 1 && k5) for (auto &d : mix5) sky.push_back(&d);
                   else if (sk == 5) { sky = {&swr25, &nt1, &nt2}; }
+                  else if (sk == 6) sky = {&typed};
+                  else if (sk == 7) sky = {&glider};
+                  else if (sk == 8) sky = {&cat_a1};
+                  else if (sk == 10) sky = {&bare};
+                  else if (sk == 11) sky = {&descent};
                   else {
                     if (sk == 1) sky.push_back(&swr25);
                     if (sk == 2) sky.push_back(&priv);
@@ -4025,9 +4204,12 @@ script:
           } else {
             id(status_text) = pb_fail_text(id(fail_kind), id(fail_http)) + ", showing data from " + (id(last_good).empty() ? "before" : id(last_good));
           }
-      # Route first, then one redraw, so a new plane costs one e-paper refresh, not two
+      # Route (or, for a plane with no airline callsign, its owner) first, then one redraw, so a new plane costs one
+      # e-paper refresh, not two. The two never both ask: lookup_owner only acts where lookup_route does not.
       - script.execute: lookup_route
       - script.wait: lookup_route
+      - script.execute: lookup_owner
+      - script.wait: lookup_owner
       - lambda: |-
           // Snapshot of the featured plane for "Last plane nearby" (layout spec 9.1), at every good check that has
           // one, after the route lookup so the route is in it when known. Local time from the clock's own zone rules,
@@ -4040,6 +4222,7 @@ script:
           id(last_desc) = id(feat_desc);
           id(last_reg) = id(feat_reg);
           id(last_mil) = id(feat_mil);
+          id(last_cat) = id(feat_cat);
           auto rc = id(route_cache).find(id(feat_callsign));
           id(last_route) = rc != id(route_cache).end() ? rc->second : std::string("");
           id(last_seen_ms) = millis();
@@ -4065,7 +4248,7 @@ script:
           const float range_m = id(range_km) * 1000.0f;
           const float over_lim = id(over_m);
           struct P {
-            std::string hex, flight, callsign, type;
+            std::string hex, flight, callsign, type, cat;
             float x, y, dist, trk, v, cpa, t_cpa;
             int alt_m;
             uint16_t idx;     // place in the reply, to read the featured plane's description and registration once
@@ -4074,7 +4257,8 @@ script:
           int feat = -1;
           float best = 1e9;
           bool over = false;
-          std::string fdesc, freg;
+          std::string fdesc, freg, fhex;
+          float fvr = NAN, ftrk = NAN;
           auto fold = ${fold_ascii};
           std::vector<P> air;
           int ground = 0;
@@ -4144,13 +4328,10 @@ script:
               p.type = txt(a["t"], 6);
               p.alt_m = (int) lroundf(alt_ft * 0.3048f);
               p.idx = (uint16_t) std::min<size_t>(my, 65535);
-              // Kind from the type lists; a type in no list (or none) goes by the emitter category: A7 helicopter,
-              // A1 light aircraft (propeller), anything else or nothing the triangle. Military is dbFlags bit 1.
-              int kd = ${kind_of_class}(${type_class}(p.type));
-              if (kd < 0) {
-                const std::string cat = txt(a["category"], 2);
-                kd = cat == "A7" ? 2 : cat == "A1" ? 1 : 0;
-              }
+              // Mark from the same decision as the big picture (pb_pic, silclass.h): type table, hand lists, then the
+              // emitter category; nothing known is the triangle. Military is dbFlags bit 1.
+              p.cat = txt(a["category"], 2);
+              const int kd = pb_mark_of_pic(pb_pic(p.type, p.cat));
               const float dbf = num(a["dbFlags"]);
               p.kind = (uint8_t) (kd + ((!std::isnan(dbf) && dbf >= 0 && dbf < 65536 && ((int) dbf & 1)) ? 4 : 0));
 
@@ -4183,6 +4364,18 @@ script:
               fdesc = fold(txt(f["desc"], 48));
               pb_cut(fdesc, 40);   // a kept umlaut is two bytes: never half of one at the cut
               freg = fold(txt(f["r"], 12));
+              fhex = txt(f["hex"], 8);
+              // Climb or descent (feet per minute) and direction of flight, for the featured plane only. Barometric
+              // rate first, the GNSS one when that is missing; track first, the heading when that is missing.
+              fvr = num(f["baro_rate"]);
+              if (std::isnan(fvr)) fvr = num(f["geom_rate"]);
+              if (!std::isnan(fvr)) fvr = std::max(-9999.0f, std::min(fvr, 9999.0f));
+              ftrk = num(f["track"]);
+              if (std::isnan(ftrk)) ftrk = num(f["true_heading"]);
+              if (!std::isnan(ftrk)) {
+                ftrk = fmodf(ftrk, 360.0f);
+                if (ftrk < 0) ftrk += 360.0f;
+              }
             }
             return true;
           });
@@ -4230,6 +4423,21 @@ script:
             id(feat_desc) = fdesc;
             id(feat_reg) = freg;
             id(feat_mil) = (p.kind & 4) != 0;
+            id(feat_cat) = p.cat;
+            // Only a real 24 bit address (exactly 6 hex digits) may later go to adsbdb; "~" pseudo addresses and
+            // anything else stay empty and are never looked up
+            {
+              // fhex is the list's own field (p.hex falls back to the flight when the field is missing)
+              std::string hx = fhex;
+              bool hex_ok = hx.size() == 6;
+              for (auto &ch : hx) {
+                if (ch >= 'a' && ch <= 'f') ch = ch - 'a' + 'A';
+                if (!((ch >= '0' && ch <= '9') || (ch >= 'A' && ch <= 'F'))) hex_ok = false;
+              }
+              id(feat_hex) = hex_ok ? hx : std::string("");
+            }
+            id(feat_vrate) = fvr;
+            id(feat_trk) = ftrk;
             id(feat_alt_m) = p.alt_m;
             id(feat_kmh) = (int) lroundf(p.v * 3.6f);
             id(feat_dist_m) = p.dist;
@@ -4261,6 +4469,10 @@ script:
             id(feat_desc) = "";
             id(feat_reg) = "";
             id(feat_mil) = false;
+            id(feat_cat) = "";
+            id(feat_hex) = "";
+            id(feat_vrate) = NAN;
+            id(feat_trk) = NAN;
           }
           ESP_LOGI("plane", "%s: %d in the air, %d on the ground", (strcmp("${demo}", "false") != 0) ? "demo" : id(plane_src).c_str(), (int) air.size(), ground);
           // Auto view: air holds only planes in the air inside the radar range (parked ones are counted apart),
@@ -4406,6 +4618,139 @@ script:
             return true;
           });
           id(route_cache)[id(route_asked)] = val;
+
+  # Asks adsbdb for the owner and home country of the featured plane, once per 24 bit address. The twin of
+  # lookup_route with the same rules, for the planes that never get a route lookup: no airline callsign and not
+  # military (those keep their MILITARY tag). So a featured plane costs one adsbdb request at most. What leaves the
+  # board: the plane's own 24 bit address, which every receiver nearby hears from the plane anyway.
+  - id: lookup_owner
+    mode: single
+    then:
+      - lambda: |-
+          const std::string &hx = id(feat_hex);
+          id(owner_need) = false;
+          // Same callsign rule as lookup_route: a plane that gets a route lookup never gets this one
+          const std::string &cs = id(feat_callsign);
+          bool airline = cs.size() >= 4 && cs.size() <= 8;
+          for (size_t i = 0; airline && i < cs.size(); i++) {
+            const char ch = cs[i];
+            const bool up = ch >= 'A' && ch <= 'Z', dig = ch >= '0' && ch <= '9';
+            if (i < 3 ? !up : (i == 3 ? !dig : !(up || dig))) airline = false;
+          }
+          // feat_hex is already checked to be exactly 6 hex digits (parse_planes), or empty; checked again here,
+          // because it is the only part of the address that comes from the plane list
+          bool ok = !airline && !id(feat_mil) && !id(feat_flight).empty() && hx.size() == 6;
+          for (size_t i = 0; ok && i < hx.size(); i++) {
+            const char ch = hx[i];
+            if (!((ch >= '0' && ch <= '9') || (ch >= 'A' && ch <= 'F'))) ok = false;
+          }
+          if (!ok || id(owner_cache).count(hx)) return;
+          if ((strcmp("${demo}", "false") != 0)) {
+            // Demo never calls adsbdb: canned replies for the made-up planes go through the same parse_owner
+            id(owner_asked) = hx;
+            id(owner_need) = true;
+            return;
+          }
+          if (!${net_up}) return;   // no Wi-Fi: ask at a later check, without a retry penalty
+          auto rt = id(owner_retry).find(hx);
+          if (rt != id(owner_retry).end()) {
+            if ((int32_t) (rt->second - millis()) > 0) return;   // still backing off after a passing error
+            id(owner_retry).erase(rt);
+          }
+          if (id(owner_cache).size() > 40) id(owner_cache).clear();   // small cap, a new day refills it
+          if (id(owner_retry).size() > 40) id(owner_retry).clear();
+          id(owner_asked) = hx;
+          id(owner_need) = true;
+      - if:
+          condition:
+            lambda: 'return id(owner_need);'
+          then:
+            - if:
+                condition:
+                  lambda: 'return (strcmp("${demo}", "false") != 0);'
+                then:
+                  - lambda: |-
+                      const std::string &hx = id(owner_asked);
+                      std::string &b = id(owner_demo_body);
+                      id(owner_code) = 200;
+                      // The private demo plane HB-EWE: a made-up flying group, so no real owner is named. The demo
+                      // helicopter and every other plane get adsbdb's unknown answer, so "nothing known" shows too.
+                      if (hx == "D0F400")
+                        b = "{\"response\":{\"aircraft\":{\"type\":\"Musketeer Super R\",\"icao_type\":\"BE23\","
+                            "\"manufacturer\":\"Beech\",\"mode_s\":\"D0F400\",\"registration\":\"HB-EWE\","
+                            "\"registered_owner_country_iso_name\":\"CH\",\"registered_owner_country_name\":\"Switzerland\","
+                            "\"registered_owner_operator_flag_code\":null,\"registered_owner\":\"Fluggruppe Demo\","
+                            "\"url_photo\":null,\"url_photo_thumbnail\":null}}}";
+                      else { b = "{\"response\":\"unknown aircraft\"}"; id(owner_code) = 404; }
+                      id(owner_body) = &b;
+                  - script.execute: parse_owner
+                  - lambda: 'id(owner_body) = nullptr;'
+                else:
+                  - http_request.get:
+                      # owner_asked is exactly 6 hex digits (checked above), so nothing else can reach the URL
+                      url: !lambda 'return "https://api.adsbdb.com/v0/aircraft/" + id(owner_asked);'
+                      capture_response: true
+                      max_response_buffer_size: 4kB
+                      on_response:
+                        then:
+                          - lambda: |-
+                              id(owner_code) = response->status_code;
+                              id(owner_body) = &body;
+                          - script.execute: parse_owner
+                          - lambda: 'id(owner_body) = nullptr;'
+                      on_error:
+                        then:
+                          - lambda: 'id(owner_retry)[id(owner_asked)] = millis() + 600000;'
+
+  # Turns one adsbdb aircraft answer (real or demo, read through owner_body) into the owner cache entry for
+  # owner_asked. adsbdb's README (github.com/mrjackwills/adsbdb): a known aircraft is 200 with response.aircraft
+  # (registered_owner, registered_owner_country_name, registered_owner_country_iso_name, registration); an unknown
+  # one is 404 with {"response": "unknown aircraft"}.
+  - id: parse_owner
+    then:
+      - lambda: |-
+          if (id(owner_body) == nullptr) return;
+          const std::string &body = *id(owner_body);
+          int code = id(owner_code);
+          // 4xx = adsbdb will never know this aircraft (404 unknown): remember that. 429 and 5xx pass, so wait 10 min.
+          if (code == 429 || code >= 500 || (code != 200 && code < 400)) {
+            id(owner_retry)[id(owner_asked)] = millis() + 600000;
+            return;
+          }
+          if (code >= 400) { id(owner_cache)[id(owner_asked)] = ""; return; }
+
+          // Every text folded to what the fonts hold and cut at parse time; a tab becomes a space in fold, so the
+          // three part split cannot break. Nothing from the answer is ever used as a format string.
+          auto fold = ${fold_ascii};
+          std::string val;
+          json::parse_json(body, [&](JsonObject root) -> bool {
+            JsonObject ac = root["response"]["aircraft"];
+            if (ac.isNull()) return true;
+            auto s = [&](JsonVariant v, size_t max) {
+              if (!v.is<const char *>()) return std::string("");
+              std::string t = v.as<std::string>();
+              if (t.size() > max * 4) t.resize(max * 4);
+              t = fold(t);
+              pb_cut(t, max);
+              while (!t.empty() && t.back() == ' ') t.pop_back();
+              return t;
+            };
+            std::string owner = s(ac["registered_owner"], 40), country = s(ac["registered_owner_country_name"], 20);
+            const std::string reg = s(ac["registration"], 12);
+            // Some records hold the registration in the owner field: that names nobody, so it counts as unknown
+            auto same = [](const std::string &a, const std::string &b) {
+              if (a.size() != b.size()) return false;
+              for (size_t i = 0; i < a.size(); i++) if (toupper((unsigned char) a[i]) != toupper((unsigned char) b[i])) return false;
+              return true;
+            };
+            if (!reg.empty() && same(owner, reg)) owner = "";
+            // The ISO code only as two capitals A to Z (lang.h turns it into a German name, or shows it as it is)
+            std::string iso = s(ac["registered_owner_country_iso_name"], 2);
+            if (iso.size() != 2 || iso[0] < 'A' || iso[0] > 'Z' || iso[1] < 'A' || iso[1] > 'Z') iso = "";
+            if (!owner.empty() || !country.empty() || !iso.empty()) val = owner + "\t" + country + "\t" + iso;
+            return true;
+          });
+          id(owner_cache)[id(owner_asked)] = val;
 
   # ---------- weather ----------
   # Every 15 min, only while a weather view shows or showed in the last hour, or Auto view is on (it may switch
@@ -5102,6 +5447,13 @@ script:
                    (id(fail_count) > 0 ? "|" + id(status_text) : "");
             auto rc = id(route_cache).find(id(feat_callsign));
             sig += rc == id(route_cache).end() ? "|?" : "|" + rc->second;
+            // Climb or descent and direction of flight as shown (pb_vrate_text, pb_track_point in lang.h), and the
+            // owner answer, so the screen redraws when it arrives (as the route does)
+            sig += "|" + pb_vrate_text(id(feat_vrate)) + (id(feat_vrate) > 0 ? "+" : "") + "|" + to_string(pb_track_point(id(feat_trk)));
+            if (!id(feat_hex).empty()) {
+              auto oc = id(owner_cache).find(id(feat_hex));
+              sig += oc == id(owner_cache).end() ? "|o?" : "|o" + oc->second;
+            }
             const float k = ${radar_px} / (id(range_km) * 1000.0f);
             for (auto &p : id(radar_pts)) sig += "|" + to_string((int) (p[0] * k)) + "," + to_string((int) (p[1] * k));
           }

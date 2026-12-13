@@ -45,6 +45,8 @@ esphome:
   includes:
     - host_shim.h
     - ../devices/plane-board/lang.h
+    - ../devices/plane-board/typeclass.h
+    - ../devices/plane-board/silclass.h
   on_loop:
     - lambda: |-
         if (id(last_drawn).empty() || id(last_drawn) == id(last_snapped)) return;
@@ -127,7 +129,9 @@ script:
           {
             const int sky = sc.find("-kinds") != std::string::npos ? 1 : sc.find("-private") != std::string::npos ? 2 :
                             sc.find("-heli") != std::string::npos ? 3 : sc.find("-mil") != std::string::npos ? 4 :
-                            sc.find("-unknown") != std::string::npos ? 5 : 0;
+                            sc.find("-unknown") != std::string::npos ? 5 : sc.find("-typed") != std::string::npos ? 6 :
+                            sc.find("-glider") != std::string::npos ? 7 : sc.find("-cat") != std::string::npos ? 8 :
+                            sc.find("-bare") != std::string::npos ? 10 : sc.find("-descent") != std::string::npos ? 11 : 0;
             if (sky != 0) {
               id(demo_sky) = sky;
               id(demo_sky_ms) = millis();
