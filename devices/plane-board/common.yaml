@@ -103,6 +103,10 @@ substitutions:
   # more than 2 while there is no weather at all. Shared by fetch_weather_if_due and the "next try" text.
   wx_wait_min: "([]() -> uint32_t { static const uint32_t b[] = {1, 2, 5, 15}; uint32_t w = id(wx_fail) > 0 ? b[std::min(id(wx_fail), 4) - 1] : 15; return id(w_have) ? w : std::min<uint32_t>(w, 2); })()"
   net_up: "(strcmp(\"${demo}\", \"false\") != 0 || wifi::global_wifi_component->is_connected())"
+  # The Wi-Fi is off on purpose and comes back by itself in a moment (C++ expression). Only the kit build sets it
+  # (plane-board.yaml, naps between plane checks, plane-board/nap.h). A plane check that starts meanwhile waits for
+  # it (fetch), so it is not counted as a miss and draws no "No Wi-Fi" note.
+  net_hold: "false"
   # Where the three keys sit, for the arrows of the welcome screen (layout spec section 10): KEY1, KEY2, KEY3 along
   # the panel's bottom edge at rotation 0, in panel pixels, for example "420, 465, 513". The device file sets it for
   # its frame. Empty (the default here: the emulator, other builds) = the welcome screen draws no arrows and lists
@@ -228,6 +232,13 @@ esphome:
       # After sync_settings on purpose: it clears night_drawn when it turns the screen to the saved orientation,
       # which here would cost a needless refresh.
       - lambda: |-
+          // Out of the empty-battery sleep by a key: the panel still shows "Battery empty". sync_settings above
+          // cleared the "drawn" mark when it turned the screen or set the language, so set it here, after it.
+          if (id(empty_wake) == 1) {
+            id(batt_empty_drawn) = true;
+            id(last_drawn) = "battery empty";
+            id(force_redraw) = false;
+          }
           if (id(wake_kind) == 2) {
             // A key woke the board at night: the same as a press, so "Stay awake" holds the night off (night_check)
             id(last_press_ms) = std::max<uint32_t>(millis(), 1);
@@ -661,6 +672,12 @@ globals:
   # How this start came about, set by the kit file's deep_sleep on_wake before on_boot runs: 0 any other start
   # (power on, RESET, update, crash, and always on the emulator), 1 the sleep timer, 2 a key, 3 deep sleep, cause unknown
   - id: wake_kind
+    type: int
+    initial_value: "0"
+  # Set by the kit file when this start is a wake out of the empty-battery sleep (plane-board/empty.h): 0 no,
+  # 1 the panel still shows "Battery empty" and must not be refreshed, 2 the screen changes to "Charging".
+  # Always 0 on the emulator.
+  - id: empty_wake
     type: int
     initial_value: "0"
   # Morning after a deep sleep (timer wake): the night picture stays until real data is ready, so no "Waking up" and
@@ -3934,6 +3951,13 @@ script:
   - id: fetch
     mode: queued
     then:
+      # Wi-Fi off on purpose for a nap (net_hold, kit build only): wait for it to come back, at most 35 s (the kit
+      # gives up after 30 s; then this check runs without Wi-Fi and counts as a miss, as in any outage). "false" in
+      # every other build, where this passes at once.
+      - wait_until:
+          condition:
+            lambda: 'return !(${net_hold});'
+          timeout: 35s
       # adsb.fi allows 1 request per second. Pressing buttons fast queues one fetch per press, so each one waits
       # until 2 s after the one before. It is delayed, not skipped, so the last press still ends with fresh data.
       - delay: !lambda |-
@@ -5175,8 +5199,9 @@ script:
   # kept "Battery empty" on the wall for 10 to 35 minutes after the cable went in. Not 5 % without charging: with
   # fetches stopped the cell relaxes by a few % and would leave, sag under the fetches and come back, a full e-paper
   # redraw each round. While empty the kit file reads the battery every 30 s.
-  # No deep sleep here: the night deep sleep lives in the kit file (plane-board.yaml, night_sleep_go), and an empty
-  # battery does not deep sleep (out of scope, 2 Dec 2026).
+  # No deep sleep here: both deep sleeps live in the kit file (plane-board.yaml): the night one (night_sleep_go) and,
+  # since 18 Dec 2026, the empty-battery one (empty_sleep_go, plane-board/empty.h), which takes this state over when
+  # a wake starts the board up again.
   - id: battery_update
     parameters:
       pct: float

@@ -93,6 +93,56 @@ substitutions:
   # When a heartbeat may run: a quiet moment and no place guess waiting or asking. The heartbeat gives way to the
   # guess, never the other way round: guess_place waits on quiet_ok only, so neither can wait on the other.
   hb_window_ok: "(${quiet_ok} && !id(guess_place).is_running())"
+  # Naps between plane checks (owner decision 18 Dec 2026, plane-board/nap.h, README "Naps between checks"): with
+  # "Battery life" on Medium or Long and "Nap between checks" on, the board stops the Wi-Fi after a plane check and
+  # light sleeps until the next one is due. The memory and the picture stay; a key or the timer ends the nap.
+  # net_hold tells the common file that the Wi-Fi is off on purpose (from just before the nap until it is joined
+  # again, or 30 s after the wake), so no "No Wi-Fi" note is drawn and a plane check waits instead of failing.
+  net_hold: "id(nap_net_hold)"
+  # How long a key press keeps the board out of naps, in ms: "Stay awake after a button press" (Night group), the
+  # same 1 to 60 minutes night_check uses, 10 without a value.
+  nap_stay_ms: >-
+    ([]() -> uint32_t { const float m = id(set_awake_min).has_state() && !std::isnan(id(set_awake_min).state) ?
+    id(set_awake_min).state : 10.0f; return (uint32_t) (std::max(1.0f, std::min(m, 60.0f)) * 60000.0f); })()
+  # A nap may start (tested every 2 s). The rules that keep a napping board safe and reachable:
+  # - switched on, Medium or Long, not a demo build, not switched off by three bad naps in a row (nap_off);
+  # - the same start rules as the night sleep: 5 minutes after any start and the firmware check of that start over,
+  #   no firmware on trial, no install asked for or running, 120 s after a "check now" from the monitor;
+  # - a normal working screen: not night, battery not empty, no setup or info screen, the first full screen of this
+  #   start drawn, no fast mode;
+  # - the Wi-Fi joined (a board whose Wi-Fi is down stays awake, as before), no hotspot;
+  # - no key down, and none pressed for "Stay awake after a button press", so the settings page can be used after
+  #   a press;
+  # - nothing running that talks to the network or the flash, and the plane check that follows a wake has started
+  #   (at least 4 s ago) and ended, so every wake does its work before the next nap;
+  # - 60 s after a firmware check started by a wake or by update_check_soon (upd_started_ms): the check runs in its
+  #   own task, which no rule here can see, and a nap would cut its Wi-Fi;
+  # - at least 100 KB of internal RAM free. Each Wi-Fi start leaks a few bytes: WiFiComponent::start() makes a new
+  #   preference object every time (wifi_component.cpp:667 in 2026.9.1) and the old one is never freed
+  #   (esp32/preferences.cpp:180), about 20 bytes a nap, 14 KB a day on Medium. A board normally has about 190 KB
+  #   free and restarts every morning out of the night deep sleep; with that off, this floor stops the naps long
+  #   before the HTTPS requests (which need tens of KB) could fail, and the board then works as it did without naps.
+  nap_ok: >-
+    (id(booted) && strcmp("${demo}", "false") == 0 && id(set_nap).state && id(batt_life) >= 1 && !id(nap_off) &&
+    heap_caps_get_free_size(MALLOC_CAP_INTERNAL) >= 100000U &&
+    (id(upd_started_ms) == 0 || millis() - id(upd_started_ms) >= 60000UL) &&
+    plane_fw::sleep_ok() && millis() >= 300000UL &&
+    (id(firmware_update).state != update::UPDATE_STATE_UNKNOWN || id(firmware_update).status_has_error()) &&
+    id(firmware_update).state != update::UPDATE_STATE_INSTALLING && !id(ota_busy) &&
+    (id(check_asked_ms) == 0 || millis() - id(check_asked_ms) >= 120000UL) &&
+    ${work_ok} && id(setup_state) == 0 && id(life_full_drawn) && !id(fast_mode) &&
+    !id(info_on) && !id(wifi_joined_pending) && !id(wifi_reset_note) && !id(no_sleep_boot) &&
+    wifi::global_wifi_component->is_connected() && !wifi::global_wifi_component->is_ap_active() &&
+    gpio_get_level(GPIO_NUM_2) == 1 && gpio_get_level(GPIO_NUM_3) == 1 && gpio_get_level(GPIO_NUM_5) == 1 &&
+    (id(last_press_ms) == 0 || millis() - id(last_press_ms) >= ${nap_stay_ms}) &&
+    !id(fetch).is_running() && !id(fetch_weather).is_running() && !id(fetch_weather_if_due).is_running() &&
+    !id(setting_changed).is_running() && !id(lookup_route).is_running() && !id(lookup_owner).is_running() &&
+    !id(geocode).is_running() && !id(guess_place).is_running() && !id(guess_place_soon).is_running() &&
+    !id(place_forget).is_running() && !id(heartbeat).is_running() && !id(heartbeat_soon).is_running() &&
+    !id(update_check_soon).is_running() && !id(battery_read).is_running() && !id(wifi_reset).is_running() &&
+    !id(night_sleep_go).is_running() &&
+    id(fetch_last_ms) != 0 && millis() - id(fetch_last_ms) >= 4000UL &&
+    (id(nap_wake_ms) == 0 || millis() - id(fetch_last_ms) <= millis() - id(nap_wake_ms)))
   # Night deep sleep may start: every rule that keeps a sleeping board safe and reachable (README, "Night sleep").
   # Both switches on, not a demo build, the night screen really on the panel, a valid clock, no update installing,
   # no setup hotspot or setup screen and a Wi-Fi saved, no Wi-Fi reset, no key held now or at start, battery not
@@ -123,12 +173,41 @@ substitutions:
     gpio_get_level(GPIO_NUM_2) == 1 && gpio_get_level(GPIO_NUM_3) == 1 && gpio_get_level(GPIO_NUM_5) == 1 &&
     id(batt_state) != 2 &&
     !id(fetch).is_running() && !id(setting_changed).is_running() && !id(geocode).is_running() &&
-    !id(guess_place).is_running() && !id(place_forget).is_running() &&
+    !id(guess_place).is_running() && !id(place_forget).is_running() && !id(nap_go).is_running() &&
+    !id(empty_sleep_go).is_running() &&
     ((id(wake_kind) == 1 || id(wake_kind) == 2) ?
     (id(firmware_update).state != update::UPDATE_STATE_UNKNOWN || id(firmware_update).status_has_error() ||
     millis() >= 120000UL) :
     (millis() >= 300000UL &&
     (id(firmware_update).state != update::UPDATE_STATE_UNKNOWN || id(firmware_update).status_has_error()))))
+  # May the board deep sleep because the battery is empty? (README "Empty-battery sleep", plane-board/empty.h)
+  # Tested every 5 s and again right before sleeping. The same safety rules as the night sleep, plus:
+  # - "Battery empty" is on the screen (drawn at least 15 s ago, so the panel has finished) and not "Charging";
+  # - this empty spell is at least 15 minutes old, so the charging guess (battery_update: 5 minutes to settle, then
+  #   a low point 5 minutes old) had its chance first: a board put on USB with a flat battery does not sleep under
+  #   the owner's hands;
+  # - no key press within "Stay awake after a button press", so the page can be reached after a key wake;
+  # - at least 5 minutes since the start, and the firmware check of this start has finished, or 10 minutes have
+  #   passed (a board with no Wi-Fi must still be able to sleep).
+  empty_sleep_ok: >-
+    (id(booted) && plane_fw::sleep_ok() && id(set_empty_sleep).state && strcmp("${demo}", "false") == 0 &&
+    id(batt_state) == 2 && id(batt_empty_drawn) && id(last_drawn) == "battery empty" && !id(batt_charging) &&
+    millis() - id(last_refresh_ms) >= 15000UL &&
+    id(batt_spell_ms) != 0 && millis() - id(batt_spell_ms) >= 900000UL &&
+    !id(info_on) &&
+    (id(check_asked_ms) == 0 || millis() - id(check_asked_ms) >= 120000UL) &&
+    !id(ota_busy) && id(firmware_update).state != update::UPDATE_STATE_INSTALLING &&
+    id(setup_state) < 2 && !id(wifi_joined_pending) && wifi::global_wifi_component->has_sta() &&
+    !wifi::global_wifi_component->is_ap_active() &&
+    !id(wifi_reset).is_running() && !id(wifi_reset_note) && !id(no_sleep_boot) &&
+    gpio_get_level(GPIO_NUM_2) == 1 && gpio_get_level(GPIO_NUM_3) == 1 && gpio_get_level(GPIO_NUM_5) == 1 &&
+    (id(last_press_ms) == 0 || millis() - id(last_press_ms) >= ${nap_stay_ms}) &&
+    !id(fetch).is_running() && !id(setting_changed).is_running() && !id(geocode).is_running() &&
+    !id(guess_place).is_running() && !id(place_forget).is_running() && !id(nap_go).is_running() &&
+    !id(night_sleep_go).is_running() && !id(battery_read).is_running() &&
+    millis() >= 300000UL &&
+    (id(firmware_update).state != update::UPDATE_STATE_UNKNOWN || id(firmware_update).status_has_error() ||
+    millis() >= 600000UL))
   # Milliseconds from now to the next "Wake at", 0 = no sleep. ESPHome's own zone rules (DST safe), never libc
   # localtime: ESPHome does not set TZ on the ESP32. The target is today's "Wake at" if it is still ahead, else
   # tomorrow's. Tomorrow's date comes from today's local noon plus 24 h, which lands on tomorrow's date on every
@@ -170,6 +249,10 @@ esphome:
   # Relative to this file's folder (ESPHome resolves includes against the config folder).
   includes:
     - plane-board/keys.h
+    # Naps between plane checks (light sleep, nap_go below)
+    - plane-board/nap.h
+    # Empty-battery sleep (deep sleep with a 10 minute battery look, empty_sleep_go below)
+    - plane-board/empty.h
     - plane-board/fwguard.h
     - plane-board/placerule.h
     - plane-board/lang.h
@@ -182,6 +265,13 @@ esphome:
 esp32:
   board: esp32-s3-devkitc-1
   variant: esp32s3
+  # 80 MHz in place of the 240 MHz default (owner decision 18 Dec 2026), to save battery while the board is awake.
+  # ESP32-S3 datasheet v2.2, table 5-9 (modem sleep, CPU idle): 22.0 to 36.1 mA at 80 MHz against 32.9 to 47.6 mA at
+  # 240 MHz. The price: everything the chip works out takes up to 3 times as long (reading the plane list, drawing a
+  # screen), so a wake lasts a little longer. 80 MHz is the lowest speed the Wi-Fi works at. Choices for this chip:
+  # 80MHZ, 160MHZ, 240MHZ (esp32/__init__.py, CPU_FREQUENCIES, 2026.9.1). If the board feels slow or a check times
+  # out, go to 160MHZ.
+  cpu_frequency: 80MHZ
   framework:
     type: esp-idf
     advanced:
@@ -298,6 +388,60 @@ deep_sleep:
   on_wake:
     - lambda: |-
         id(wake_kind) = cause == deep_sleep::WAKEUP_CAUSE_TIMER ? 1 : cause == deep_sleep::WAKEUP_CAUSE_GPIO ? 2 : 3;
+        // Empty-battery sleep (plane-board/empty.h): this wake is its 10 minute battery look, or a key. Runs before
+        // the Wi-Fi (setup priority 250) and the display (400) are set up, so a look costs about a second.
+        if (!plane_empty::armed()) return;
+        if (id(wake_kind) == 3) {
+          plane_empty::disarm();
+          return;
+        }
+        const float v = plane_empty::read_volts();
+        const bool rise = plane_empty::rising(plane_empty::rtc, v);
+        const bool fine = plane_empty::fine(v);
+        if (id(wake_kind) == 1 && !rise && !fine) {
+          ESP_LOGI("battery", "empty sleep: %.3f V, lowest %.3f V, look %u: back to sleep", v, plane_empty::rtc.v_low,
+                   (unsigned) plane_empty::rtc.wakes);
+          // safe_mode counted this start as a boot attempt and wrote that to flash (should_enter_safe_mode,
+          // safe_mode.cpp:204-207); ten in a row would end in safe mode. deep_sleep.enter clears the count through
+          // the shutdown hooks (safe_mode.cpp:285-287); this direct sleep must do it itself, and write it.
+          id(fw_safe_mode)->clean_rtc();
+          global_preferences->sync();
+          plane_empty::sleep_again();
+        }
+        // Starting up fully. The panel still shows "Battery empty": take the state over as drawn, so nothing is
+        // refreshed until a reading says otherwise. The common on_boot sets the "drawn" mark once more after
+        // sync_settings, which clears it on a turned screen or a German board (empty_wake).
+        plane_empty::disarm();
+        id(empty_wake) = rise ? 2 : 1;
+        id(batt_state) = 2;
+        id(batt_empty_drawn) = true;
+        id(last_drawn) = "battery empty";
+        if (rise) {
+          // The cable went in: carry the charging guess over, so the screen says "Charging" at once and the board
+          // does not sleep again while it charges (empty_sleep_ok). The spell counts as 15 minutes old: the settling
+          // happened asleep. battery_update goes on from here: above 5 % the empty screen ends, a drop of 30 mV
+          // ends "Charging".
+          const uint32_t old = millis() - 900000UL;
+          id(batt_spell_ms) = old ? old : 1;
+          id(batt_v_avg) = v;
+          id(batt_v_low) = plane_empty::rtc.v_low;
+          id(batt_v_low_ms) = old;
+          id(batt_v_high) = v;
+          id(batt_charging) = true;
+          id(batt_empty_drawn) = false;
+          id(force_redraw) = true;
+          ESP_LOGI("battery", "empty sleep: %.3f V, lowest %.3f V: charging, starting up", v, plane_empty::rtc.v_low);
+        } else {
+          // A key, or a battery that is not empty at all. The spell counts as 10 minutes old, so the board may
+          // sleep again 5 minutes from now (after "Stay awake after a button press") and not 15: every minute up
+          // with the Wi-Fi on is hard on an empty cell. 5 minutes still let battery_update see a cable.
+          const uint32_t old = millis() - 600000UL;
+          id(batt_spell_ms) = old ? old : 1;
+          ESP_LOGI("battery", "empty sleep: %s (%.3f V), starting up", fine ? "the battery is not empty" : "woken by a key", v);
+        }
+        // A timer wake that starts up fully is no night wake: 3 = "out of deep sleep, cause unknown", which every
+        // rule treats like a normal start (5 minutes awake, firmware check, no night picture held)
+        if (id(wake_kind) == 1) id(wake_kind) = 3;
 
 spi:
   clk_pin: GPIO7
@@ -386,6 +530,36 @@ sensor:
     web_server: { sorting_group_id: grp_advanced, sorting_weight: 1 }
     on_value:
       - script.execute: { id: battery_update, pct: !lambda 'return x;', volts: !lambda 'return id(battery_voltage).state;' }
+  # Naps since the start (nap_go), so the owner can see on the settings page that the board really naps
+  - platform: template
+    id: nap_sensor
+    name: "Naps"
+    icon: mdi:sleep
+    accuracy_decimals: 0
+    entity_category: diagnostic
+    update_interval: never
+    web_server: { sorting_group_id: grp_advanced, sorting_weight: 6 }
+  # Measuring (18 Dec 2026): how long the Wi-Fi takes to come back after a nap, and how long the board is up per
+  # wake. With these numbers from the home board the owner decides whether a faster Wi-Fi join (wifi fast_connect)
+  # is worth building. Both show the last wake only.
+  - platform: template
+    id: nap_join_sensor
+    name: "Wi-Fi back after a nap"
+    icon: mdi:wifi-refresh
+    unit_of_measurement: "s"
+    accuracy_decimals: 1
+    entity_category: diagnostic
+    update_interval: never
+    web_server: { sorting_group_id: grp_advanced, sorting_weight: 7 }
+  - platform: template
+    id: nap_awake_sensor
+    name: "Awake per wake"
+    icon: mdi:timer-outline
+    unit_of_measurement: "s"
+    accuracy_decimals: 0
+    entity_category: diagnostic
+    update_interval: never
+    web_server: { sorting_group_id: grp_advanced, sorting_weight: 8 }
 
 globals:
   # Setup hotspot name for the setup screen: runtime-wifi.yaml's name until early_boot (above) sets the board's own,
@@ -421,6 +595,43 @@ globals:
     initial_value: "false"
   - id: batt_ticks          # 30 s ticks since the last battery reading; 0 = read on the next tick (so at boot too)
     type: int
+    initial_value: "0"
+  # Naps between plane checks (nap_go, plane-board/nap.h)
+  - id: nap_net_hold        # the Wi-Fi is off on purpose for a nap, or joining again after it (net_hold)
+    type: bool
+    initial_value: "false"
+  - id: nap_off             # three bad naps in a row: no more naps until the next restart
+    type: bool
+    initial_value: "false"
+  - id: nap_bad             # bad naps in a row (plane_nap::bad_nap)
+    type: int
+    initial_value: "0"
+  - id: nap_count           # naps since the start, shown on the settings page ("Naps")
+    type: uint32_t
+    initial_value: "0"
+  - id: nap_ms_v            # length of the nap about to start, ms
+    type: uint32_t
+    initial_value: "0"
+  - id: nap_wake_ms         # millis() at the end of the last nap, 0 = none yet
+    type: uint32_t
+    initial_value: "0"
+  - id: nap_upd_ms          # millis() of the first nap or of the last firmware check a wake started
+    type: uint32_t
+    initial_value: "0"
+  - id: nap_upd_now         # this wake starts a firmware check
+    type: bool
+    initial_value: "false"
+  - id: nap_batt_ms         # millis() of the first nap or of the last battery reading a wake started
+    type: uint32_t
+    initial_value: "0"
+  - id: nap_rejoin_ms       # millis() when the Wi-Fi did not come back within 30 s after a nap, 0 = it did
+    type: uint32_t
+    initial_value: "0"
+  - id: nap_press_ms        # last_press_ms when nap_go started: a press since then calls the nap off
+    type: uint32_t
+    initial_value: "0"
+  - id: upd_started_ms      # millis() when a wake or update_check_soon last started a firmware check, 0 = never
+    type: uint32_t
     initial_value: "0"
 
 script:
@@ -468,6 +679,8 @@ script:
     then:
       - delay: 15s
       - logger.log: "Wi-Fi is up: checking for new firmware"
+      # Holds the naps for 60 s (nap_ok), so the check's own task is not cut off
+      - lambda: 'id(upd_started_ms) = std::max<uint32_t>(millis(), 1);'
       - update.check: firmware_update
   # Heartbeat: board name plus the last 3 MAC bytes, firmware, uptime, last reset reason, weather and plane misses
   # in a row, battery, Wi-Fi signal, free RAM and the board's address inside its home network ("ip", owner decision
@@ -553,7 +766,7 @@ script:
                   // night_sleep_go does not sleep this round (sleep_go_ready false).
                   char sleepf[20] = "";   // ,"sleep_s":86400 is 16 characters
                   if (id(sleep_report_s) > 0) {
-                    if (${night_sleep_ok}) {
+                    if (${night_sleep_ok} || ${empty_sleep_ok}) {
                       snprintf(sleepf, sizeof(sleepf), ",\"sleep_s\":%u", (unsigned) std::min<uint32_t>(id(sleep_report_s), 86400));
                     } else {
                       id(sleep_go_ready) = false;
@@ -887,6 +1100,155 @@ script:
             - lambda: |-
                 if (id(sleep_go_ready) && wifi::global_wifi_component->is_connected())
                   ESP_LOGW("night", "sleep report sent, but no deep sleep followed (something changed); the next report corrects the status page");
+  # Empty-battery sleep (README "Empty-battery sleep", plane-board/empty.h): one report to the monitor when Wi-Fi is
+  # up, then deep sleep with a battery look every 10 minutes (deep_sleep on_wake above). Built like night_sleep_go:
+  # empty_sleep_ok is tested again after the report. The report says "asleep" for a day (the Worker's most); a
+  # board still empty after that shows as quiet, which is true.
+  - id: empty_sleep_go
+    mode: single
+    then:
+      - lambda: 'id(sleep_go_ready) = false;'
+      - if:
+          condition:
+            lambda: 'return wifi::global_wifi_component->is_connected();'
+          then:
+            - wait_until:
+                condition:
+                  lambda: 'return id(hb_sent_ms) == 0 || millis() - id(hb_sent_ms) >= 65000UL;'
+                timeout: 70s
+            - if:
+                condition:
+                  lambda: 'return ${empty_sleep_ok};'
+                then:
+                  - lambda: |-
+                      id(sleep_report_s) = 86400;
+                      id(sleep_go_ready) = true;
+                  - script.execute: heartbeat
+                  - script.wait: heartbeat
+                  - lambda: 'id(sleep_report_s) = 0;'
+          else:
+            - lambda: 'id(sleep_go_ready) = true;'
+      - if:
+          condition:
+            lambda: 'return id(sleep_go_ready) && ${empty_sleep_ok};'
+          then:
+            - lambda: |-
+                ESP_LOGI("battery", "battery empty: deep sleep, a battery look every %u min", (unsigned) (plane_empty::SLEEP_S / 60));
+                plane_empty::arm();
+                global_preferences->sync();
+            - deep_sleep.enter:
+                id: night_sleep
+                sleep_duration: !lambda 'return plane_empty::SLEEP_S * 1000UL;'
+  # One nap and the work of the wake after it (README "Naps between checks"). Started by the 2 s interval below once
+  # nap_ok holds. Wi-Fi off, light sleep until the next plane check is due or a key goes down, Wi-Fi on, wait up to
+  # 30 s for it, then what the timers could not do while the Wi-Fi was off: the plane check, the weather when due,
+  # the battery reading every 5 minutes and the firmware check every 6 hours (the update entity's own 6 hour poll
+  # would fall on a moment without Wi-Fi and be skipped, http_request_update.cpp:71-75 in 2026.9.1).
+  # A key that ends the nap is seen by the key tick as a normal press (keys.h), which also keeps the board awake
+  # for "Stay awake after a button press".
+  # Known and harmless today: after the first wifi.enable the Wi-Fi component looks for its saved network under a
+  # different flash key (start() picks the key by has_sta(), wifi_component.cpp:665-667), finds nothing and keeps
+  # the network it has in memory. A save through the setup page would then go to that other key and be lost at the
+  # next restart; it cannot happen here, because the setup hotspot only opens with no network saved, which is
+  # only the case right after a restart (wifi_ap_timeout 0s). Check this before letting the hotspot open on a
+  # running board.
+  - id: nap_go
+    mode: single
+    then:
+      - lambda: |-
+          id(nap_ms_v) = plane_nap::nap_ms(millis(), id(fetch_last_ms), id(plane_every_s));
+          if (id(nap_upd_ms) == 0) id(nap_upd_ms) = std::max<uint32_t>(millis(), 1);
+          if (id(nap_batt_ms) == 0) id(nap_batt_ms) = std::max<uint32_t>(millis(), 1);
+          id(nap_press_ms) = id(last_press_ms);
+          id(nap_net_hold) = true;
+          // How long the board was up since the last nap (measuring, 18 Dec 2026: is a faster Wi-Fi join worth it?)
+          if (id(nap_wake_ms) != 0) id(nap_awake_sensor).publish_state((millis() - id(nap_wake_ms)) / 1000.0f);
+          ESP_LOGI("nap", "Wi-Fi off, nap for %u s", (unsigned) (id(nap_ms_v) / 1000));
+      - wifi.disable:
+      # Time for the radio to stop and the log line to leave
+      - delay: 200ms
+      - lambda: |-
+          plane_nap::Result r = {-2, 0, 0};
+          // The 200 ms above let the loop run: a key press, a setting change or a check that began in it calls
+          // this nap off (the Wi-Fi just comes back). Without this the board would sleep on top of a press, and a
+          // check waiting for the Wi-Fi would time out during the nap (its timeout counts the time slept).
+          const bool busy = id(last_press_ms) != id(nap_press_ms) || id(fetch).is_running() ||
+                            id(setting_changed).is_running() || id(geocode).is_running() ||
+                            id(fetch_weather_if_due).is_running() || id(wifi_reset).is_running();
+          if (id(nap_ms_v) > 0 && !busy) r = plane_nap::sleep_ms(id(nap_ms_v));
+          // A key that ended the nap: its edge was not seen (the key interrupts are off in a nap), so hand it to
+          // keys.h as one falling edge. The key tick then reports one press, whether the key is still down or not.
+          if (r.cause == 1) {
+            for (int i = 0; i < 3; i++) {
+              if (!(r.keys & (1 << i))) continue;
+              plane_keys::falls[i] = plane_keys::falls[i] + 1;
+              plane_keys::last_edge_us[i] = (uint32_t) esp_timer_get_time();
+            }
+          }
+          id(nap_wake_ms) = std::max<uint32_t>(millis(), 1);
+          if (plane_nap::bad_nap(r, id(nap_ms_v))) {
+            if (++id(nap_bad) >= 3) {
+              id(nap_off) = true;
+              ESP_LOGW("nap", "three bad naps in a row: no more naps until the next restart");
+            }
+          } else if (r.cause == 0 || r.cause == 1) {
+            id(nap_bad) = 0;
+          }
+          if (r.cause >= 0) {
+            id(nap_count)++;
+            id(nap_sensor).publish_state(id(nap_count));
+          }
+          ESP_LOGI("nap", "awake after %u s (%s), Wi-Fi on", (unsigned) (r.slept_ms / 1000),
+                   r.cause == 0 ? "timer" : r.cause == 1 ? "key" : r.cause == 2 ? "other" :
+                   r.cause == -2 ? "no nap: a key or a task came in" : "no nap: error");
+      - wifi.enable:
+      - wait_until:
+          condition:
+            lambda: 'return wifi::global_wifi_component->is_connected();'
+          timeout: 30s
+      - lambda: |-
+          id(nap_net_hold) = false;
+          id(nap_upd_now) = false;
+          if (!wifi::global_wifi_component->is_connected()) {
+            // From here it is an ordinary outage: "No Wi-Fi" note, no naps, and the 2 s interval's safety restart
+            id(nap_rejoin_ms) = std::max<uint32_t>(millis(), 1);
+            ESP_LOGW("nap", "Wi-Fi not back 30 s after the nap: staying awake");
+            return;
+          }
+          // From the wake to the Wi-Fi being back (checked every loop pass by wait_until)
+          id(nap_join_sensor).publish_state((millis() - id(nap_wake_ms)) / 1000.0f);
+          if (millis() - id(nap_upd_ms) >= 6UL * 3600000UL) {
+            id(nap_upd_ms) = std::max<uint32_t>(millis(), 1);
+            id(upd_started_ms) = id(nap_upd_ms);   // holds the naps for 60 s (nap_ok)
+            id(nap_upd_now) = true;
+          }
+      - if:
+          condition:
+            lambda: 'return id(nap_upd_now) && !id(ota_busy) && id(firmware_update).state != update::UPDATE_STATE_INSTALLING;'
+          then:
+            - logger.log: { level: INFO, tag: nap, format: "6 hours since the last firmware check: checking now" }
+            - update.check: firmware_update
+      - if:
+          condition:
+            lambda: |-
+              if (!wifi::global_wifi_component->is_connected() || id(battery_read).is_running()) return false;
+              if (millis() - id(nap_batt_ms) < 300000UL) return false;
+              id(nap_batt_ms) = std::max<uint32_t>(millis(), 1);
+              id(batt_ticks) = 1;
+              return true;
+          then:
+            - script.execute: battery_read
+      - if:
+          condition:
+            lambda: 'return wifi::global_wifi_component->is_connected() && ${work_ok};'
+          then:
+            - script.execute: fetch_weather_if_due
+            # The 5 s plane check tick or a key press may have queued one already (it waited for the Wi-Fi)
+            - if:
+                condition:
+                  lambda: 'return !id(fetch).is_running();'
+                then:
+                  - script.execute: fetch
 
 interval:
   - interval: 20ms
@@ -972,7 +1334,8 @@ interval:
           // over, and any reconnect after an outage of 10 min or more.
           static bool was_up = false, ever_up = false;
           static uint32_t down_ms = 0;
-          const bool up = wifi::global_wifi_component->is_connected();
+          // A nap's own Wi-Fi off and on is not an outage (nap_net_hold): no reconnect work, no "No Wi-Fi" note
+          const bool up = wifi::global_wifi_component->is_connected() || id(nap_net_hold);
           if (up && !was_up) {
             // A double check at about 60 s is harmless: update() returns while one is in progress
             // (http_request_update.cpp:76-79)
@@ -1095,7 +1458,7 @@ interval:
           was_up = up;
       - script.execute:
           id: setup_update
-          wifi_ok: !lambda 'return wifi::global_wifi_component->is_connected();'
+          wifi_ok: !lambda 'return wifi::global_wifi_component->is_connected() || id(nap_net_hold);'
           ap_on: !lambda 'return wifi::global_wifi_component->is_ap_active();'
           # has_sta() is true once a home Wi-Fi was saved through the setup page
           saved: !lambda 'return wifi::global_wifi_component->has_sta();'
@@ -1149,6 +1512,37 @@ interval:
             lambda: 'return !id(night_sleep_go).is_running() && ${night_sleep_ok} && ${night_sleep_ms} >= 300000UL;'
           then:
             - script.execute: night_sleep_go
+      - if:
+          condition:
+            lambda: 'return !id(empty_sleep_go).is_running() && ${empty_sleep_ok};'
+          then:
+            - script.execute: empty_sleep_go
+  # Naps between plane checks: tested every 2 s, so the board naps soon after a wake's work is done.
+  # Safety net first: if the Wi-Fi did not come back after a nap and is still away 15 minutes later, restart once.
+  # A restart brings a stuck Wi-Fi driver back; in a real outage it happens once, because a board without Wi-Fi
+  # does not nap (nap_ok). Not during a hotspot, a Wi-Fi reset, an install or a firmware trial.
+  - interval: 2s
+    then:
+      - lambda: |-
+          if (id(nap_rejoin_ms) == 0) return;
+          if (wifi::global_wifi_component->is_connected()) {
+            id(nap_rejoin_ms) = 0;
+            return;
+          }
+          if (millis() - id(nap_rejoin_ms) < 900000UL) return;
+          if (wifi::global_wifi_component->is_ap_active() || id(wifi_reset).is_running() || id(wifi_reset_note) ||
+              id(ota_busy) || id(firmware_update).state == update::UPDATE_STATE_INSTALLING || !plane_fw::sleep_ok())
+            return;
+          ESP_LOGW("nap", "no Wi-Fi for 15 min after a nap: restarting once");
+          global_preferences->sync();
+          App.safe_reboot();
+      - if:
+          condition:
+            lambda: |-
+              return !id(nap_go).is_running() && ${nap_ok} &&
+                     plane_nap::nap_ms(millis(), id(fetch_last_ms), id(plane_every_s)) > 0;
+          then:
+            - script.execute: nap_go
   # Battery: one interval for both rhythms, so two reads can never overlap: every 30 s while the battery is empty
   # (batt_state 2), else every 10th tick (5 minutes). The first tick reads at once, as the old 5 min interval did a
   # few seconds after boot. battery_read is a single mode script, and a tick is skipped while it still runs.
@@ -1251,6 +1645,30 @@ switch:
     optimistic: true
     restore_mode: RESTORE_DEFAULT_ON
     web_server: { sorting_group_id: grp_night, sorting_weight: 5 }
+  # Naps between plane checks on or off (owner decision 18 Dec 2026). Only acts with "Battery life" on Medium or
+  # Long. OFF by default in its first release, so a board far away keeps working as before until the naps have
+  # been measured on the home board. Turning it on for every board later needs a one-time step at start, like the
+  # one for "Battery life" in common.yaml: a new default alone reaches no board, because the switch saves its state
+  # at its first start (setup() turns it on or off, and publish_state() saves, switch.cpp:59-63 in 2026.9.1).
+  # Kit file only: the emulator has no light sleep.
+  - platform: template
+    id: set_nap
+    name: "Nap between checks"
+    icon: mdi:sleep
+    entity_category: config
+    optimistic: true
+    restore_mode: RESTORE_DEFAULT_OFF
+    web_server: { sorting_group_id: grp_advanced, sorting_weight: 4 }
+  # Empty-battery sleep (README "Empty-battery sleep"). Off by default in its first release, like the naps: the home
+  # board tries it first. A later "on by default" needs a one-time step too (see set_nap above).
+  - platform: template
+    id: set_empty_sleep
+    name: "Sleep when the battery is empty"
+    icon: mdi:battery-off-outline
+    entity_category: config
+    optimistic: true
+    restore_mode: RESTORE_DEFAULT_OFF
+    web_server: { sorting_group_id: grp_advanced, sorting_weight: 5 }
 
 datetime:
   - id: !extend set_sleep
