@@ -265,13 +265,11 @@ esphome:
 esp32:
   board: esp32-s3-devkitc-1
   variant: esp32s3
-  # 80 MHz in place of the 240 MHz default (owner decision 18 Dec 2026), to save battery while the board is awake.
-  # ESP32-S3 datasheet v2.2, table 5-9 (modem sleep, CPU idle): 22.0 to 36.1 mA at 80 MHz against 32.9 to 47.6 mA at
-  # 240 MHz. The price: everything the chip works out takes up to 3 times as long (reading the plane list, drawing a
-  # screen), so a wake lasts a little longer. 80 MHz is the lowest speed the Wi-Fi works at. Choices for this chip:
-  # 80MHZ, 160MHZ, 240MHZ (esp32/__init__.py, CPU_FREQUENCIES, 2026.9.1). If the board feels slow or a check times
-  # out, go to 160MHZ.
-  cpu_frequency: 80MHZ
+  # Chip speed stays at the 240 MHz default. 80 MHz was tried in v2026.12.18-1 (owner decision 18 Dec 2026, to save
+  # battery while awake): the home board restarted with TASK_WDT within seconds of its first start, twice, and the
+  # firmware guard went back to the previous firmware both times (monitor, 18 Dec 2026 06:17 and 06:26). At a third
+  # of the speed some step of the start takes longer than the 5 s task watchdog allows. Which step is not known (the
+  # board has no log off the USB cable). Do not lower cpu_frequency again without a USB log of a start at that speed.
   framework:
     type: esp-idf
     advanced:
