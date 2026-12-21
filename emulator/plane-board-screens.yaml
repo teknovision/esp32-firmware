@@ -44,6 +44,7 @@ esphome:
   name: ${name}
   includes:
     - host_shim.h
+    - ../devices/plane-board/clock.h
     - ../devices/plane-board/lang.h
     - ../devices/plane-board/typeclass.h
     - ../devices/plane-board/silclass.h
@@ -186,7 +187,7 @@ script:
             id(last_type) = "PC12";
             id(last_route) = "";
             id(last_seen) = "09:40";
-            id(last_seen_ms) = millis();
+            id(last_seen_ms) = plane_clock::wall_ms();
           }
           // A last plane older than 12 hours (millis() minus a little over 12 h, unsigned): the plain poster
           if (sc == "planes-expired") {
@@ -194,7 +195,7 @@ script:
             id(last_callsign) = "SWR123";
             id(last_type) = "A333";
             id(last_seen) = "08:14";
-            id(last_seen_ms) = millis() - 43200001UL;
+            id(last_seen_ms) = plane_clock::wall_ms() - 43200001UL;
           }
           // Second weather place: written the way "Find second place" writes it (a found name and its point, both
           // public city centres), then switched on, so the firmware's own place2_changed and fetch path run. The demo

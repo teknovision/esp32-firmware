@@ -5,9 +5,10 @@
 // memory and the picture on the e-paper, so nothing on screen changes; only the chip and the radio rest.
 //
 // Why light sleep and not deep sleep: a deep-sleep wake is a restart, which loses the plane list, trails and caches
-// and would send a firmware on trial back (fwguard.h). Light sleep keeps the RAM and the CPU state, and the clock
-// behind millis() is set forward by the time slept (esp_light_sleep_start() calls esp_timer_private_set(),
-// sleep_modes.c:1626 in ESP-IDF 5.5.5), so every timer in the firmware simply sees that much time gone.
+// and would send a firmware on trial back (fwguard.h). Light sleep keeps the RAM and the CPU state. esp_timer is set
+// forward by the time slept (esp_light_sleep_start() calls esp_timer_private_set(), sleep_modes.c:1626 in ESP-IDF
+// 5.5.5), so ESPHome's own intervals and delays see that much time gone. millis() does NOT move in a nap (it is
+// the tick count): rules that mean time on the wall use plane_clock::wall_ms() (clock.h, found 21 Dec 2026).
 //
 // ESPHome 2026.9.1 has no light sleep of its own, so this calls ESP-IDF directly, the way its own example does
 // (examples/system/light_sleep/main/gpio_wakeup.c): gpio_wakeup_enable() with a LOW level per key, then

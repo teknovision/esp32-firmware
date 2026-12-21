@@ -79,7 +79,7 @@ substitutions:
   auto_hold_s: "120"
   # Works out the view to draw (id(view)) from the chosen one (id(view_set)), "Auto view" and the hold above.
   # One statement block, used wherever the chosen view, the plane list or the time can change it.
-  auto_view_apply: '{ const uint32_t now_ = millis(); if (id(auto_plane_ms) != 0 && now_ - id(auto_plane_ms) >= std::max<uint32_t>(${auto_hold_s}, 2 * id(plane_every_s) + 10) * 1000UL) { id(auto_plane_ms) = 0; id(auto_peek) = false; } const int v_ = !id(set_auto).state ? id(view_set) : (id(auto_plane_ms) == 0 ? 1 : (id(view_set) == 1 ? 0 : id(view_set))); if (v_ != id(view)) { ESP_LOGI("view", "drawing view %d (chosen %d, auto view %s)", v_, id(view_set), id(set_auto).state ? "on" : "off"); id(view) = v_; } }'
+  auto_view_apply: '{ const uint32_t now_ = plane_clock::wall_ms(); if (id(auto_plane_ms) != 0 && now_ - id(auto_plane_ms) >= std::max<uint32_t>(${auto_hold_s}, 2 * id(plane_every_s) + 10) * 1000UL) { id(auto_plane_ms) = 0; id(auto_peek) = false; } const int v_ = !id(set_auto).state ? id(view_set) : (id(auto_plane_ms) == 0 ? 1 : (id(view_set) == 1 ? 0 : id(view_set))); if (v_ != id(view)) { ESP_LOGI("view", "drawing view %d (chosen %d, auto view %s)", v_, id(view_set), id(set_auto).state ? "on" : "off"); id(view) = v_; } }'
   ink: COLOR_ON
   paper: COLOR_OFF
   # "true" = the first-boot place above is a real place. "false" here: it is the fallback village, so the board
@@ -130,7 +130,7 @@ substitutions:
   # featured plane, plane data present, not checking a wider range) and a snapshot of the last featured plane exists
   # that is at most 12 hours old. 12 hours, because below that a bare clock time cannot be read as the wrong day.
   # Shared by the drawing and the redraw signature, so the screen and the redraw check always agree.
-  pl_hist: "(id(feat_flight).empty() && id(plane_ok_once) && id(fail_count) < 3 && id(range_km) <= id(data_km) && !id(last_flight).empty() && millis() - id(last_seen_ms) <= 43200000UL)"
+  pl_hist: "(id(feat_flight).empty() && id(plane_ok_once) && id(fail_count) < 3 && id(range_km) <= id(data_km) && !id(last_flight).empty() && plane_clock::wall_ms() - id(last_seen_ms) <= 43200000UL)"
   # Second weather place (layout spec 2 Dec 2026, section 5): in use when "Show second place" is on and a place was
   # found. Its card is drawn only when its weather and the home weather are both there (it lives inside the home
   # forecast); in every other case the screen is the one-place screen.
@@ -325,7 +325,7 @@ globals:
   - id: view_set            # view chosen in "Screen view"; differs from view only while Auto view picks the view
     type: int
     initial_value: "0"
-  # Auto view: millis() when a plane in the air was last inside the radar range, or a key asked for planes.
+  # Auto view: wall_ms() (clock.h) when a plane in the air was last inside the radar range, or a key asked for planes.
   # 0 = none within auto_hold_s (cleared then, so a millis() wrap never brings an old value back).
   - id: auto_plane_ms
     type: uint32_t
@@ -397,7 +397,7 @@ globals:
   # plane, kept between checks. Each featured plane costs one adsbdb request at most, a route or an owner.
   - id: owner_cache
     type: std::map<std::string, std::string>
-  # Addresses whose lookup failed for a passing reason: millis() of the next try (as route_retry)
+  # Addresses whose lookup failed for a passing reason: wall_ms() (clock.h) of the next try (as route_retry)
   - id: owner_retry
     type: std::map<std::string, uint32_t>
   - id: owner_asked
@@ -415,7 +415,7 @@ globals:
   # Kept between checks so adsbdb is asked once per flight, not at every plane check.
   - id: route_cache
     type: std::map<std::string, std::string>
-  # Callsigns whose lookup failed for a passing reason (server error, rate limit, no network): millis() of the next try
+  # Callsigns whose lookup failed for a passing reason (server error, rate limit, no network): wall_ms() (clock.h) of the next try
   - id: route_retry
     type: std::map<std::string, uint32_t>
   - id: route_asked
@@ -454,7 +454,7 @@ globals:
     type: std::string
   - id: last_seen           # "HH:MM" of that check, empty without a clock
     type: std::string
-  - id: last_seen_ms        # millis() of that check, for the 12 hour limit (unsigned subtraction)
+  - id: last_seen_ms        # wall_ms() (clock.h) of that check, for the 12 hour limit (unsigned subtraction)
     type: uint32_t
     initial_value: "0"
   # The same three for the last plane, so a plane without an airline keeps its description as its name there
@@ -510,7 +510,7 @@ globals:
     initial_value: '"adsb.fi"'
   - id: plane_try_lol       # adsb.fi failed in this check: try the adsb.lol fallback
     type: bool
-  - id: lol_next_ms         # millis() before which adsb.lol is not asked (5 min between tries, 1 h after a 429)
+  - id: lol_next_ms         # wall_ms() (clock.h) before which adsb.lol is not asked (5 min between tries, 1 h after a 429)
     type: uint32_t
     initial_value: "0"
   - id: last_good           # "HH:MM" of the last good plane list
@@ -578,10 +578,10 @@ globals:
   - id: wx_icon             # weather icon kind drawn above wx_big (1 partly cloudy, 2 cloud, 3 rain)
     type: int
     initial_value: "1"
-  - id: wx_last_try         # millis() of the last weather fetch, 0 = never
+  - id: wx_last_try         # wall_ms() (clock.h) of the last weather fetch, 0 = never
     type: uint32_t
     initial_value: "0"
-  - id: wx_seen             # millis() when a weather view was last on screen, 0 = never
+  - id: wx_seen             # wall_ms() (clock.h) when a weather view was last on screen, 0 = never
     type: uint32_t
     initial_value: "0"
   - id: wx_target           # which place parse_weather fills: 0 home, 1 second place
@@ -606,7 +606,7 @@ globals:
     type: bool
   - id: wx2_fail            # misses in a row; the card goes after three, like the home weather
     type: int
-  - id: wx2_last_try        # millis() of the last second place fetch, 0 = never (due at once)
+  - id: wx2_last_try        # wall_ms() (clock.h) of the last second place fetch, 0 = never (due at once)
     type: uint32_t
     initial_value: "0"
   - id: wx2_due             # set by fetch_weather_if_due: ask for the second place in this round
@@ -3368,7 +3368,7 @@ script:
                 condition:
                   lambda: 'return id(view) == 1;'
                 then:
-                  - lambda: 'id(auto_plane_ms) = std::max<uint32_t>(millis(), 1); id(auto_peek) = true;'
+                  - lambda: 'id(auto_plane_ms) = std::max<uint32_t>(plane_clock::wall_ms(), 1); id(auto_peek) = true;'
                   - if:
                       condition:
                         lambda: 'return id(view_set) == 1;'
@@ -3379,7 +3379,7 @@ script:
                         - script.execute: { id: setting_changed, kind: 8 }
                 else:
                   # A zoom is a request to see the radar: with Auto view on it may show it empty for auto_hold_s
-                  - lambda: 'if (id(set_auto).state) { id(auto_plane_ms) = std::max<uint32_t>(millis(), 1); id(auto_peek) = true; }'
+                  - lambda: 'if (id(set_auto).state) { id(auto_plane_ms) = std::max<uint32_t>(plane_clock::wall_ms(), 1); id(auto_peek) = true; }'
                   - select.previous: { id: set_range, cycle: false }
   - id: zoom_out
     then:
@@ -3394,7 +3394,7 @@ script:
                 condition:
                   lambda: 'return id(view) == 1;'
                 then:
-                  - lambda: 'id(auto_plane_ms) = std::max<uint32_t>(millis(), 1); id(auto_peek) = true;'
+                  - lambda: 'id(auto_plane_ms) = std::max<uint32_t>(plane_clock::wall_ms(), 1); id(auto_peek) = true;'
                   - if:
                       condition:
                         lambda: 'return id(view_set) == 1;'
@@ -3405,7 +3405,7 @@ script:
                         - script.execute: { id: setting_changed, kind: 8 }
                 else:
                   # A zoom is a request to see the radar: with Auto view on it may show it empty for auto_hold_s
-                  - lambda: 'if (id(set_auto).state) { id(auto_plane_ms) = std::max<uint32_t>(millis(), 1); id(auto_peek) = true; }'
+                  - lambda: 'if (id(set_auto).state) { id(auto_plane_ms) = std::max<uint32_t>(plane_clock::wall_ms(), 1); id(auto_peek) = true; }'
                   - select.next: { id: set_range, cycle: false }
   - id: next_view
     then:
@@ -3423,7 +3423,7 @@ script:
                 condition:
                   lambda: 'return id(set_auto).state && id(view) == 1;'
                 then:
-                  - lambda: 'id(auto_plane_ms) = std::max<uint32_t>(millis(), 1); id(auto_peek) = true;'
+                  - lambda: 'id(auto_plane_ms) = std::max<uint32_t>(plane_clock::wall_ms(), 1); id(auto_peek) = true;'
                   - script.execute: { id: setting_changed, kind: 8 }
                 else:
                   - if:
@@ -3434,7 +3434,7 @@ script:
                         # the new view may show empty, instead of the setting change ending the hold with weather.
                         # Only with an empty sky: with a plane on screen the hold already runs, and a peek would cost
                         # an extra refresh (the empty view, then the weather) when it leaves.
-                        - lambda: 'if (id(radar_pts).empty()) { id(auto_plane_ms) = std::max<uint32_t>(millis(), 1); id(auto_peek) = true; }'
+                        - lambda: 'if (id(radar_pts).empty()) { id(auto_plane_ms) = std::max<uint32_t>(plane_clock::wall_ms(), 1); id(auto_peek) = true; }'
                         - select.set_index:
                             id: set_view
                             index: !lambda 'return id(view) == 0 ? 2 : 0;'
@@ -3765,7 +3765,7 @@ script:
           if (id(set_lat).has_state() && !std::isnan(id(set_lat).state)) id(home_lat_v) = id(set_lat).state;
           if (id(set_lon).has_state() && !std::isnan(id(set_lon).state)) id(home_lon_v) = id(set_lon).state;
           if (id(set_over).has_state() && !std::isnan(id(set_over).state)) id(over_m) = id(set_over).state;
-          if (id(view) != 0) id(wx_seen) = std::max<uint32_t>(millis(), 1);
+          if (id(view) != 0) id(wx_seen) = std::max<uint32_t>(plane_clock::wall_ms(), 1);
 
   # A setting changed (web page, button or key): apply it at once.
   # kind: 0 home location, 1 radar range, 2 over the house distance, 3 screen view, 4 weather source, 5 place name,
@@ -3794,8 +3794,8 @@ script:
           id(force_redraw) = true;
           id(planes_dirty) = kind == 0 || kind == 10 || kind == 9 || kind == 1 || kind == 2;
           // Auto view may switch to weather at any check, so it keeps the weather fresh too
-          bool wx_wanted = id(view) != 0 || id(set_auto).state || (id(wx_seen) != 0 && millis() - id(wx_seen) < 3600000UL);
-          bool wx_stale = !id(w_have) || millis() - id(wx_last_try) >= 15 * 60000UL;
+          bool wx_wanted = id(view) != 0 || id(set_auto).state || (id(wx_seen) != 0 && plane_clock::wall_ms() - id(wx_seen) < 3600000UL);
+          bool wx_stale = !id(w_have) || plane_clock::wall_ms() - id(wx_last_try) >= 15 * 60000UL;
           id(weather_dirty) = wx_wanted && (kind == 0 || kind == 10 || kind == 9 || kind == 4 || ((kind == 3 || kind == 6) && wx_stale));
           if (kind == 0 || kind == 10 || kind == 9) {
             // A new home makes every stored position wrong: start the radar and the weather afresh
@@ -3827,7 +3827,7 @@ script:
             # or a view change never resets it: it has its own place and always the Global source.
             - if:
                 condition:
-                  lambda: 'return ${place2_on} && (id(wx2_last_try) == 0 || millis() - id(wx2_last_try) >= ${wx2_wait_min} * 60000UL);'
+                  lambda: 'return ${place2_on} && (id(wx2_last_try) == 0 || plane_clock::wall_ms() - id(wx2_last_try) >= ${wx2_wait_min} * 60000UL);'
                 then:
                   - script.execute: fetch_weather2
                   - script.wait: fetch_weather2
@@ -4146,11 +4146,11 @@ script:
                       lambda: |-
                         if (!id(plane_try_lol)) return false;
                         // 0 = no wait set (checked first, so a long uptime never makes 0 look like a future time)
-                        if (id(lol_next_ms) != 0 && (int32_t) (id(lol_next_ms) - millis()) > 0) {
-                          ESP_LOGW("plane", "adsb.lol fallback waits another %u s", (unsigned) ((id(lol_next_ms) - millis()) / 1000));
+                        if (id(lol_next_ms) != 0 && (int32_t) (id(lol_next_ms) - plane_clock::wall_ms()) > 0) {
+                          ESP_LOGW("plane", "adsb.lol fallback waits another %u s", (unsigned) ((id(lol_next_ms) - plane_clock::wall_ms()) / 1000));
                           return false;
                         }
-                        id(lol_next_ms) = std::max<uint32_t>(millis() + 300000UL, 1);
+                        id(lol_next_ms) = std::max<uint32_t>(plane_clock::wall_ms() + 300000UL, 1);
                         return true;
                     then:
                       - http_request.get:
@@ -4168,7 +4168,7 @@ script:
                                   ESP_LOGW("plane", "adsb.lol fallback answered %d", response->status_code);
                                   if (response->status_code == 429) {
                                     // Its daily limit is used up: stop asking it for an hour
-                                    id(lol_next_ms) = std::max<uint32_t>(millis() + 3600000UL, 1);
+                                    id(lol_next_ms) = std::max<uint32_t>(plane_clock::wall_ms() + 3600000UL, 1);
                                     id(fail_kind) = PB_FAIL_LOL_BUSY;
                                     return;
                                   }
@@ -4249,7 +4249,7 @@ script:
           id(last_cat) = id(feat_cat);
           auto rc = id(route_cache).find(id(feat_callsign));
           id(last_route) = rc != id(route_cache).end() ? rc->second : std::string("");
-          id(last_seen_ms) = millis();
+          id(last_seen_ms) = plane_clock::wall_ms();
           id(last_seen) = "";
           auto now = id(sntp_time).now();
           if (now.is_valid()) {
@@ -4502,7 +4502,7 @@ script:
           // Auto view: air holds only planes in the air inside the radar range (parked ones are counted apart),
           // so any entry means planes to show. Decided before fast mode, which reads id(view).
           // A real plane takes over from a key peek: once it leaves, the empty planes view is held back again
-          if (!air.empty()) { id(auto_plane_ms) = std::max<uint32_t>(millis(), 1); id(auto_peek) = false; }
+          if (!air.empty()) { id(auto_plane_ms) = std::max<uint32_t>(plane_clock::wall_ms(), 1); id(auto_peek) = false; }
           ${auto_view_apply}
           // Fast mode: any plane in the air inside the radar range (air holds only those), on every "Plane checks"
           // setting (owner decision 3 Dec 2026). An empty sky ends it and the chosen "Plane checks" rhythm returns,
@@ -4555,7 +4555,7 @@ script:
           if (!${net_up}) return;   // no Wi-Fi: ask at a later check, without a retry penalty
           auto rt = id(route_retry).find(cs);
           if (rt != id(route_retry).end()) {
-            if ((int32_t) (rt->second - millis()) > 0) return;   // still backing off after a passing error
+            if ((int32_t) (rt->second - plane_clock::wall_ms()) > 0) return;   // still backing off after a passing error
             id(route_retry).erase(rt);
           }
           if (id(route_cache).size() > 40) id(route_cache).clear();   // small cap, a new day refills it
@@ -4604,7 +4604,7 @@ script:
                           - lambda: 'id(route_body) = nullptr;'
                       on_error:
                         then:
-                          - lambda: 'id(route_retry)[id(route_asked)] = millis() + 600000;'
+                          - lambda: 'id(route_retry)[id(route_asked)] = plane_clock::wall_ms() + 600000;'
 
   # Turns one adsbdb answer (real or demo, read through route_body) into the route cache entry for route_asked
   - id: parse_route
@@ -4616,7 +4616,7 @@ script:
           // 4xx = adsbdb will never know this callsign (404 unknown, 400 bad format): remember that.
           // 429 and 5xx pass, so wait 10 min before asking again.
           if (code == 429 || code >= 500 || (code != 200 && code < 400)) {
-            id(route_retry)[id(route_asked)] = millis() + 600000;
+            id(route_retry)[id(route_asked)] = plane_clock::wall_ms() + 600000;
             return;
           }
           if (code >= 400) { id(route_cache)[id(route_asked)] = ""; return; }
@@ -4678,7 +4678,7 @@ script:
           if (!${net_up}) return;   // no Wi-Fi: ask at a later check, without a retry penalty
           auto rt = id(owner_retry).find(hx);
           if (rt != id(owner_retry).end()) {
-            if ((int32_t) (rt->second - millis()) > 0) return;   // still backing off after a passing error
+            if ((int32_t) (rt->second - plane_clock::wall_ms()) > 0) return;   // still backing off after a passing error
             id(owner_retry).erase(rt);
           }
           if (id(owner_cache).size() > 40) id(owner_cache).clear();   // small cap, a new day refills it
@@ -4724,7 +4724,7 @@ script:
                           - lambda: 'id(owner_body) = nullptr;'
                       on_error:
                         then:
-                          - lambda: 'id(owner_retry)[id(owner_asked)] = millis() + 600000;'
+                          - lambda: 'id(owner_retry)[id(owner_asked)] = plane_clock::wall_ms() + 600000;'
 
   # Turns one adsbdb aircraft answer (real or demo, read through owner_body) into the owner cache entry for
   # owner_asked. adsbdb's README (github.com/mrjackwills/adsbdb): a known aircraft is 200 with response.aircraft
@@ -4738,7 +4738,7 @@ script:
           int code = id(owner_code);
           // 4xx = adsbdb will never know this aircraft (404 unknown): remember that. 429 and 5xx pass, so wait 10 min.
           if (code == 429 || code >= 500 || (code != 200 && code < 400)) {
-            id(owner_retry)[id(owner_asked)] = millis() + 600000;
+            id(owner_retry)[id(owner_asked)] = plane_clock::wall_ms() + 600000;
             return;
           }
           if (code >= 400) { id(owner_cache)[id(owner_asked)] = ""; return; }
@@ -4784,17 +4784,17 @@ script:
   - id: fetch_weather_if_due
     then:
       - lambda: |-
-          if (id(view) != 0) id(wx_seen) = std::max<uint32_t>(millis(), 1);
-          bool wanted = id(view) != 0 || id(set_auto).state || (id(wx_seen) != 0 && millis() - id(wx_seen) < 3600000UL);
+          if (id(view) != 0) id(wx_seen) = std::max<uint32_t>(plane_clock::wall_ms(), 1);
+          bool wanted = id(view) != 0 || id(set_auto).state || (id(wx_seen) != 0 && plane_clock::wall_ms() - id(wx_seen) < 3600000UL);
           const uint32_t wait_min = ${wx_wait_min};
-          bool due = id(wx_last_try) == 0 || millis() - id(wx_last_try) >= wait_min * 60000UL;
+          bool due = id(wx_last_try) == 0 || plane_clock::wall_ms() - id(wx_last_try) >= wait_min * 60000UL;
           // No Wi-Fi: not a try at all (no backoff step used up); it is asked as soon as Wi-Fi is back
           id(weather_dirty) = wanted && due && ${net_up};
           // Second place: the same rhythm and rules with its own counter, only while it is in use and the weather is
           // wanted (never at night: this script only runs while work_ok holds)
           const uint32_t wait2 = ${wx2_wait_min};
           id(wx2_due) = wanted && ${net_up} && ${place2_on} &&
-                        (id(wx2_last_try) == 0 || millis() - id(wx2_last_try) >= wait2 * 60000UL);
+                        (id(wx2_last_try) == 0 || plane_clock::wall_ms() - id(wx2_last_try) >= wait2 * 60000UL);
       - if:
           condition:
             lambda: 'return id(weather_dirty);'
@@ -4824,7 +4824,7 @@ script:
           id(wx_body) = nullptr;
           // Home weather: a path that forgot to reset the target can never write it into the second place's slots
           id(wx_target) = 0;
-          id(wx_last_try) = std::max<uint32_t>(millis(), 1);
+          id(wx_last_try) = std::max<uint32_t>(plane_clock::wall_ms(), 1);
           // Stays unless on_response says more; on_error (no connection at all) keeps it too
           id(wx_why_kind) = PB_WXW_NO_ANSWER;
       - if:
@@ -4972,7 +4972,7 @@ script:
       - lambda: |-
           id(wx2_ok) = false;
           id(wx_body) = nullptr;
-          id(wx2_last_try) = std::max<uint32_t>(millis(), 1);
+          id(wx2_last_try) = std::max<uint32_t>(plane_clock::wall_ms(), 1);
       - if:
           condition:
             lambda: 'return (strcmp("${demo}", "false") != 0);'
@@ -5288,7 +5288,7 @@ script:
             if (id(wake_shown)) id(wake_left) = true;
             id(wake_shown) = false;
             id(force_redraw) = false;
-            id(last_refresh_ms) = std::max<uint32_t>(millis(), 1);
+            id(last_refresh_ms) = std::max<uint32_t>(plane_clock::wall_ms(), 1);
             id(eink).update();
             return;
           }
@@ -5299,7 +5299,7 @@ script:
             id(force_redraw) = false;
             if (id(wake_shown)) id(wake_left) = true;
             id(wake_shown) = false;
-            id(last_refresh_ms) = std::max<uint32_t>(millis(), 1);
+            id(last_refresh_ms) = std::max<uint32_t>(plane_clock::wall_ms(), 1);
             id(eink).update();
             return;
           }
@@ -5312,7 +5312,7 @@ script:
             id(wake_shown) = false;
             // The setup screens share the one QR code; info_close gives it back their text
             if (!id(info_ip).empty()) id(qr_setup)->set_value("http://" + id(info_ip) + "/");
-            id(last_refresh_ms) = std::max<uint32_t>(millis(), 1);
+            id(last_refresh_ms) = std::max<uint32_t>(plane_clock::wall_ms(), 1);
             id(eink).update();
             return;
           }
@@ -5324,7 +5324,7 @@ script:
             id(force_redraw) = false;
             if (id(wake_shown)) id(wake_left) = true;
             id(wake_shown) = false;
-            id(last_refresh_ms) = std::max<uint32_t>(millis(), 1);
+            id(last_refresh_ms) = std::max<uint32_t>(plane_clock::wall_ms(), 1);
             id(eink).update();
             return;
           }
@@ -5341,7 +5341,7 @@ script:
             id(force_redraw) = false;
             if (id(wake_shown)) id(wake_left) = true;
             id(wake_shown) = false;
-            id(last_refresh_ms) = std::max<uint32_t>(millis(), 1);
+            id(last_refresh_ms) = std::max<uint32_t>(plane_clock::wall_ms(), 1);
             id(eink).update();
             return;
           }
@@ -5353,7 +5353,7 @@ script:
             id(force_redraw) = false;
             if (id(wake_shown)) id(wake_left) = true;
             id(wake_shown) = false;
-            id(last_refresh_ms) = std::max<uint32_t>(millis(), 1);
+            id(last_refresh_ms) = std::max<uint32_t>(plane_clock::wall_ms(), 1);
             id(eink).update();
             return;
           }
@@ -5505,7 +5505,7 @@ script:
 
           bool force = id(force_redraw) || frame;
           if (sig == id(last_drawn) && !force) return;
-          uint32_t now = millis();
+          uint32_t now = plane_clock::wall_ms();
           // Fast mode (a plane in the air inside the radar range, planes on screen) allows a shorter gap; not during
           // its one forgiven check without a plane (radar empty), which keeps the normal gap. "Battery life" can make
           // the normal gap longer (life_redraw_s), never shorter, and only after the first full screen of this start

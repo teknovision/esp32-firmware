@@ -85,10 +85,27 @@ inline bool rising(State &s, float v) {
 #include "esp_sleep.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
+#include <cstring>
+#include <string>
 
 namespace plane_empty {
 
 RTC_DATA_ATTR static State rtc = {0, 0.0f, 0, 0.0f};
+
+// Report log: what became of the last report, kept through a deep sleep (night or empty battery), because the
+// counters in RAM are gone after it. Any other restart clears it. report_before() is the text the last sleep left
+// behind; it is read once, before note_report() writes the first text of this start over it.
+RTC_DATA_ATTR static char report_rtc[72] = "";
+
+inline const std::string &report_before() {
+  static const std::string s(report_rtc, strnlen(report_rtc, sizeof(report_rtc)));
+  return s;
+}
+
+inline void note_report(const std::string &t) {
+  report_before();
+  strlcpy(report_rtc, t.c_str(), sizeof(report_rtc));
+}
 
 inline bool armed() { return rtc.magic == MAGIC; }
 inline void arm() {
