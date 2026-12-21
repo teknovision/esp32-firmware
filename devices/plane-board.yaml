@@ -54,6 +54,25 @@ substitutions:
     cfg.set_ssid(ap);
     wifi::global_wifi_component->set_ap(cfg);
     id(hotspot_name) = ap;
+  # One-time step of 21 Dec 2026 (owner decision): "Nap between checks" goes ON once on every board. Measured on
+  # the home board 18 to 20 Dec: about 1.0 battery points per hour with naps against 1.7 without. A new switch
+  # default alone reaches no board (the switch saved OFF at its first start, see set_nap below). Built like the
+  # "Battery life" step in common.yaml: its own flag in its own NVS preference, set after the switch, one sync.
+  # Later starts do nothing, so a board where the switch is turned off on the page afterwards keeps it off.
+  # Runs before booted is true. No nap can follow at once: nap_ok needs 5 minutes since the start. May be
+  # removed once every board has run a firmware that contains it.
+  boot_once: |-
+    {
+      auto pref = global_preferences->make_preference<uint32_t>(fnv1_hash("plane-board nap on once"), true);
+      uint32_t done = 0;
+      if (!(pref.load(&done) && done == 1)) {
+        id(set_nap).turn_on();
+        done = 1;
+        pref.save(&done);
+        global_preferences->sync();
+        ESP_LOGI("setup", "one-time step: Nap between checks turned on");
+      }
+    }
   display_platform: waveshare_epaper
   # Full e-paper refresh at most every 180 s (Waveshare's advice for this panel), except for a new plane,
   # the OVER banner starting or ending, or a button press.
@@ -1718,10 +1737,11 @@ switch:
     restore_mode: RESTORE_DEFAULT_ON
     web_server: { sorting_group_id: grp_night, sorting_weight: 5 }
   # Naps between plane checks on or off (owner decision 18 Dec 2026). Only acts with "Battery life" on Medium or
-  # Long. OFF by default in its first release, so a board far away keeps working as before until the naps have
-  # been measured on the home board. Turning it on for every board later needs a one-time step at start, like the
-  # one for "Battery life" in common.yaml: a new default alone reaches no board, because the switch saves its state
-  # at its first start (setup() turns it on or off, and publish_state() saves, switch.cpp:59-63 in 2026.9.1).
+  # Long. Was OFF by default in its first release (v2026.12.18-2) until the naps had been measured on the home
+  # board. Since 21 Dec 2026 it is turned ON once on every board by the one-time step boot_once (substitutions
+  # above) and is ON by default on a new board: a new default alone reaches no board that ran before, because the
+  # switch saves its state at its first start (setup() turns it on or off, and publish_state() saves,
+  # switch.cpp:59-63 in 2026.9.1).
   # Kit file only: the emulator has no light sleep.
   - platform: template
     id: set_nap
@@ -1729,7 +1749,7 @@ switch:
     icon: mdi:sleep
     entity_category: config
     optimistic: true
-    restore_mode: RESTORE_DEFAULT_OFF
+    restore_mode: RESTORE_DEFAULT_ON
     web_server: { sorting_group_id: grp_advanced, sorting_weight: 4 }
   # Empty-battery sleep (README "Empty-battery sleep"). Off by default in its first release, like the naps: the home
   # board tries it first. A later "on by default" needs a one-time step too (see set_nap above).

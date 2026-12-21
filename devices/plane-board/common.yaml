@@ -151,6 +151,9 @@ substitutions:
   # Kit only: C++ run at boot before the Wi-Fi component starts (the priority 600 on_boot below), for what must be in
   # place before the hotspot can open. Empty here and in the emulator, which has no Wi-Fi.
   early_boot: ""
+  # C++ run once per start in the priority -100 on_boot, after every setting has restored its saved value and
+  # before booted is true (devices/plane-board.yaml sets it for its one-time steps; empty in the emulator)
+  boot_once: ""
 
 # Airline logos (made by airline-logos/make-logo-yaml.py): 166 images and the code -> image table
 packages:
@@ -190,6 +193,9 @@ esphome:
           pref.save(&done);
           global_preferences->sync();
           ESP_LOGI("setup", "one-time step: Battery life set to Long");
+      - lambda: |-
+          // boot_once substitution (devices/plane-board.yaml sets it; empty in the emulator)
+          ${boot_once}
       - lambda: 'id(booted) = true;'
       - lambda: |-
           // Was this start the first one after an update? The version last seen running is kept in its own NVS
