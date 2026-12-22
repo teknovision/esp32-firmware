@@ -123,5 +123,14 @@ inline Result sleep_ms(uint32_t ms) {
   return r;
 }
 
+// Result of the last night nap test (night_sleep_go in plane-board.yaml), saved in flash under TEST_KEY so an update
+// or a crash does not lose it.
+struct TestText {
+  char t[120];
+};
+static const char *const TEST_KEY = "plane-board nap test result";
+// The switch-off before the test is really in flash; without it a crash in the test could repeat every night
+static bool test_armed = false;
+
 }  // namespace plane_nap
 #endif

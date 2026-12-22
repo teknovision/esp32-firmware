@@ -73,6 +73,18 @@ substitutions:
         ESP_LOGI("setup", "one-time step: Nap between checks turned on");
       }
     }
+    {
+      // 22 Dec 2026 (owner decision): "Nap test next night" on once on every board (see set_nap_test below)
+      auto pref = global_preferences->make_preference<uint32_t>(fnv1_hash("plane-board nap test once"), true);
+      uint32_t done = 0;
+      if (!(pref.load(&done) && done == 1)) {
+        id(set_nap_test).turn_on();
+        done = 1;
+        pref.save(&done);
+        global_preferences->sync();
+        ESP_LOGI("setup", "one-time step: Nap test next night turned on");
+      }
+    }
   display_platform: waveshare_epaper
   # Full e-paper refresh at most every 180 s (Waveshare's advice for this panel), except for a new plane,
   # the OVER banner starting or ending, or a button press.
@@ -618,6 +630,12 @@ globals:
   - id: batt_ticks          # 30 s ticks since the last battery reading; 0 = read on the next tick (so at boot too)
     type: int
     initial_value: "0"
+  - id: nap_test_rem_ms     # night nap test: what is left of the night for the deep sleep after it, 0 = no test ran
+    type: uint32_t
+    initial_value: "0"
+  - id: nap_test_abort      # night nap test: a key or a task came in while the Wi-Fi stopped, no sleep this round
+    type: bool
+    initial_value: "false"
   # Naps between plane checks (nap_go, plane-board/nap.h)
   - id: nap_net_hold        # the Wi-Fi is off on purpose for a nap, or joining again after it (net_hold)
     type: bool
@@ -1152,9 +1170,92 @@ script:
                          id(set_wake).hour, id(set_wake).minute);
                 // The shutdown hooks sync too (syncer.h:16); this makes sure a setting changed a moment ago is kept
                 global_preferences->sync();
-            - deep_sleep.enter:
-                id: night_sleep
-                sleep_duration: !lambda 'return ${night_sleep_ms};'
+            # Night nap test (README "Night nap test"): light sleep through this night, then deep sleep for the last
+            # minutes, so the morning is the usual deep-sleep wake. Not on a low battery (under 25 %) and not with less
+            # than an hour left; the switch then stays on for the next night.
+            - if:
+                condition:
+                  lambda: |-
+                    return id(set_nap_test).state && id(battery_level).has_state() && id(battery_level).state >= 25.0f &&
+                           ${night_sleep_ms} >= 3600000UL;
+                then:
+                  - lambda: |-
+                      id(nap_net_hold) = true;
+                      id(nap_press_ms) = id(last_press_ms);
+                      // Off before the test, so a crash in it can never repeat every night
+                      id(set_nap_test).turn_off();
+                      plane_nap::test_armed = global_preferences->sync();
+                  - wifi.disable:
+                  - delay: 200ms
+                  - lambda: |-
+                      // The loop ran during the 200 ms: a key press or a task that began in it calls the sleep off
+                      // (as in nap_go), else the board would sleep on top of the press
+                      if (id(last_press_ms) != id(nap_press_ms) || !(${night_sleep_ok})) {
+                        id(nap_test_abort) = true;
+                        id(set_nap_test).turn_on();
+                        return;
+                      }
+                      const uint32_t total = ${night_sleep_ms};
+                      // Not armed or too short: no test, the usual deep sleep follows
+                      if (!plane_nap::test_armed || total < 3600000UL) return;
+                      id(bsp_battery_enable).turn_off();   // in case a battery read had just begun
+                      const int64_t t0 = esp_timer_get_time();
+                      // Mean of 8 readings. Blocking and in one piece, so no other battery read can switch the divider
+                      // off in between
+                      auto volts = []() -> float {
+                        id(bsp_battery_enable).turn_on();
+                        delay(200);
+                        float sum = 0.0f;
+                        for (int i = 0; i < 8; i++) {
+                          id(battery_voltage).update();
+                          sum += id(battery_voltage).state;
+                        }
+                        id(bsp_battery_enable).turn_off();
+                        App.feed_wdt();
+                        return sum / 8.0f;
+                      };
+                      // 10 minutes first: a cell recovers by itself once the Wi-Fi is off, so both readings are at rest
+                      plane_nap::TestText res{};
+                      plane_nap::Result r = plane_nap::sleep_ms(600000UL);
+                      App.feed_wdt();
+                      if (r.cause == 0) {
+                        const float v0 = volts();
+                        // Until 5 minutes before "Wake at"
+                        const uint32_t gone = (uint32_t) ((esp_timer_get_time() - t0) / 1000);
+                        r = plane_nap::sleep_ms(total > gone + 360000UL ? total - gone - 300000UL : 60000UL);
+                        App.feed_wdt();
+                        const float v1 = volts();
+                        snprintf(res.t, sizeof(res.t), "%.4f V to %.4f V (%.1f mV down) in %u min asleep, end cause %d%s", v0, v1,
+                                 (v0 - v1) * 1000.0f, (unsigned) (r.slept_ms / 60000UL), r.cause,
+                                 r.cause == 0 ? " (timer)" : r.cause == 1 ? " (key)" : "");
+                      } else {
+                        snprintf(res.t, sizeof(res.t), "no result: the first 10 min ended early (cause %d)", r.cause);
+                      }
+                      auto pref = global_preferences->make_preference<plane_nap::TestText>(fnv1_hash(plane_nap::TEST_KEY), true);
+                      pref.save(&res);
+                      global_preferences->sync();
+                      // What is left of the night by the same clock, never a fresh "next Wake at": a late wake would
+                      // otherwise sleep until the day after
+                      const uint32_t used = (uint32_t) ((esp_timer_get_time() - t0) / 1000);
+                      id(nap_test_rem_ms) = used + 10000UL < total ? total - used : 10000UL;
+            - if:
+                condition:
+                  lambda: 'return !id(nap_test_abort);'
+                then:
+                  - deep_sleep.enter:
+                      id: night_sleep
+                      sleep_duration: !lambda 'return id(nap_test_rem_ms) != 0 ? id(nap_test_rem_ms) : ${night_sleep_ms};'
+                else:
+                  - lambda: 'id(nap_test_abort) = false;'
+                  - wifi.enable:
+                  - wait_until:
+                      condition:
+                        lambda: 'return wifi::global_wifi_component->is_connected();'
+                      timeout: 30s
+                  - lambda: |-
+                      id(nap_net_hold) = false;
+                      // As after a nap: arms the 2 s interval's safety restart
+                      if (!wifi::global_wifi_component->is_connected()) id(nap_rejoin_ms) = std::max<uint32_t>(millis(), 1);
           else:
             - lambda: |-
                 if (id(sleep_go_ready) && wifi::global_wifi_component->is_connected())
@@ -1694,6 +1795,23 @@ text_sensor:
     web_server: { sorting_group_id: grp_advanced, sorting_weight: 10 }
     lambda: |-
       return id(empty_note).empty() ? std::string("none since the last full start") : id(empty_note);
+  - platform: template
+    name: "Last nap test"
+    icon: mdi:battery-clock-outline
+    entity_category: diagnostic
+    update_interval: 60s
+    web_server: { sorting_group_id: grp_advanced, sorting_weight: 12 }
+    lambda: |-
+      // Read from flash once per start: a test always ends in a start
+      static bool read = false;
+      static plane_nap::TestText res{};
+      if (!read) {
+        read = true;
+        auto pref = global_preferences->make_preference<plane_nap::TestText>(fnv1_hash(plane_nap::TEST_KEY), true);
+        if (!pref.load(&res)) res.t[0] = '\0';
+        res.t[sizeof(res.t) - 1] = '\0';
+      }
+      return res.t[0] == '\0' ? std::string("none yet") : std::string(res.t);
   - id: !extend place_show
     web_server: { sorting_group_id: grp_location, sorting_weight: 1 }
   # Credits: adsb.fi asks to be cited with a link; the others are named too
@@ -1736,6 +1854,17 @@ switch:
     optimistic: true
     restore_mode: RESTORE_DEFAULT_ON
     web_server: { sorting_group_id: grp_night, sorting_weight: 5 }
+  # Night nap test (README "Night nap test", owner decision 22 Dec 2026): the next night is spent in light sleep
+  # instead of deep sleep, to measure what a nap costs. Turns itself off when it starts. Turned on once on every
+  # board by boot_once; off by default on a new board's later starts.
+  - platform: template
+    id: set_nap_test
+    name: "Nap test next night"
+    icon: mdi:test-tube
+    entity_category: config
+    optimistic: true
+    restore_mode: RESTORE_DEFAULT_OFF
+    web_server: { sorting_group_id: grp_advanced, sorting_weight: 11 }
   # Naps between plane checks on or off (owner decision 18 Dec 2026). Only acts with "Battery life" on Medium or
   # Long. Was OFF by default in its first release (v2026.12.18-2) until the naps had been measured on the home
   # board. Since 21 Dec 2026 it is turned ON once on every board by the one-time step boot_once (substitutions
