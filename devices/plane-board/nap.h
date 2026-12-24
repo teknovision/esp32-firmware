@@ -84,13 +84,25 @@ static const gpio_num_t KEYS[3] = {GPIO_NUM_2, GPIO_NUM_3, GPIO_NUM_5};
 // 2026.9.1), so every later draw would fail until a restart. gpio_sleep_sel_dis() takes a pin out of that
 // switching, so it stays driven as it is. A change of those pins in plane-board.yaml must be made here too.
 static const gpio_num_t HOLD[6] = {GPIO_NUM_38, GPIO_NUM_10, GPIO_NUM_44, GPIO_NUM_7, GPIO_NUM_9, GPIO_NUM_6};
+// The kit's power switch for the panel, its flash and its font chip (net PWR_EN on XIAO pin D6 = GPIO43, load switch
+// U16 with a 100 kOhm pull-down: Seeed's kit schematic page 4 and 5). Not held in a nap it floats, so the switch
+// opens and the panel's supply goes away while the HOLD pins still drive its inputs.
+static const gpio_num_t PANEL_POWER = GPIO_NUM_43;
+// What the pins do in the sleep. KEEP: the naps so far, HOLD stays driven and the panel power floats. POWERED: the
+// panel power is held on as well. RELEASED: everything but the battery divider floats, as in deep sleep; the
+// panel loses its supply and must be set up again (initialize()) after the wake.
+enum Pins : uint8_t { KEEP = 0, POWERED = 1, RELEASED = 2 };
 
 // Light sleep for ms, or until a key goes down. The caller has stopped the Wi-Fi. Blocks until the wake.
-inline Result sleep_ms(uint32_t ms) {
+inline Result sleep_ms(uint32_t ms, Pins pins = KEEP) {
   for (int i = 0; i < 3; i++)
     if (gpio_get_level(KEYS[i]) == 0) return {-2, 0, 0};
   bool ok = true;
-  for (int i = 0; i < 6; i++) ok = gpio_sleep_sel_dis(HOLD[i]) == ESP_OK && ok;
+  for (int i = 0; i < 6; i++) {
+    const bool hold = pins != RELEASED || HOLD[i] == GPIO_NUM_6;
+    ok = (hold ? gpio_sleep_sel_dis(HOLD[i]) : gpio_sleep_sel_en(HOLD[i])) == ESP_OK && ok;
+  }
+  ok = (pins == POWERED ? gpio_sleep_sel_dis(PANEL_POWER) : gpio_sleep_sel_en(PANEL_POWER)) == ESP_OK && ok;
   for (int i = 0; i < 3; i++) {
     gpio_intr_disable(KEYS[i]);
     ok = gpio_wakeup_enable(KEYS[i], GPIO_INTR_LOW_LEVEL) == ESP_OK && ok;
@@ -129,6 +141,7 @@ struct TestText {
   char t[120];
 };
 static const char *const TEST_KEY = "plane-board nap test result";
+static const char *const POWER_TEST_KEY = "plane-board power test result";
 // The switch-off before the test is really in flash; without it a crash in the test could repeat every night
 static bool test_armed = false;
 

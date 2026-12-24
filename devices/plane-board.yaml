@@ -85,6 +85,8 @@ substitutions:
         ESP_LOGI("setup", "one-time step: Nap test next night turned on");
       }
     }
+  # The one board that may run the power test (README "Power test"): the end of its MAC address, as in its name
+  power_test_mac: "496d94"
   display_platform: waveshare_epaper
   # Full e-paper refresh at most every 180 s (Waveshare's advice for this panel), except for a new plane,
   # the OVER banner starting or ending, or a button press.
@@ -205,7 +207,7 @@ substitutions:
     id(batt_state) != 2 &&
     !id(fetch).is_running() && !id(setting_changed).is_running() && !id(geocode).is_running() &&
     !id(guess_place).is_running() && !id(place_forget).is_running() && !id(nap_go).is_running() &&
-    !id(empty_sleep_go).is_running() &&
+    !id(empty_sleep_go).is_running() && !id(power_test_go).is_running() &&
     ((id(wake_kind) == 1 || id(wake_kind) == 2) ?
     (id(firmware_update).state != update::UPDATE_STATE_UNKNOWN || id(firmware_update).status_has_error() ||
     millis() >= 120000UL) :
@@ -1123,6 +1125,80 @@ script:
           // A failed write would reset the place again at every connect, so say so in the log
           const bool saved = name_pref.save(&d);
           if (!global_preferences->sync() || !saved) ESP_LOGW("place", "Wi-Fi name digest not saved");
+  # Power test (README "Power test"): six light sleeps of 100 minutes with the pins in three different states, the
+  # battery voltage between them, then a restart. Only by hand, on a test board: the board is dark for 10 hours.
+  - id: power_test_go
+    mode: single
+    then:
+      - if:
+          condition:
+            lambda: |-
+              // The test board only: anyone on a board's Wi-Fi can send the POST, and the test makes it dark for 10 hours
+              if (!str_endswith(get_mac_address(), "${power_test_mac}")) return false;
+              return id(booted) && plane_fw::sleep_ok() && !id(ota_busy) &&
+                     id(firmware_update).state != update::UPDATE_STATE_INSTALLING && id(setup_state) == 0 &&
+                     id(battery_level).has_state() && id(battery_level).state >= 40.0f && !id(nap_go).is_running() &&
+                     !id(night_sleep_go).is_running() && !id(empty_sleep_go).is_running() && !id(fetch).is_running();
+          then:
+            - lambda: |-
+                id(power_test_text).publish_state("running");
+                id(nap_net_hold) = true;
+                id(nap_off) = true;   // no nap of its own may start now; the restart at the end clears it
+            - delay: 1s
+            - wifi.disable:
+            - delay: 200ms
+            - lambda: |-
+                // An install that began in the second above must not be slept on: just restart, below
+                if (!plane_fw::sleep_ok() || id(ota_busy) || id(firmware_update).state == update::UPDATE_STATE_INSTALLING) return;
+                plane_nap::TestText res{};
+                auto pref = global_preferences->make_preference<plane_nap::TestText>(fnv1_hash(plane_nap::POWER_TEST_KEY), true);
+                auto volts = []() -> float {
+                  id(bsp_battery_enable).turn_on();
+                  delay(200);
+                  float sum = 0.0f;
+                  for (int i = 0; i < 32; i++) {
+                    id(battery_voltage).update();
+                    sum += id(battery_voltage).state;
+                  }
+                  id(bsp_battery_enable).turn_off();
+                  App.feed_wdt();
+                  return sum / 32.0f;
+                };
+                // What the panel's power switch pin does by itself while awake, before this test drives it
+                gpio_input_enable(plane_nap::PANEL_POWER);
+                const int before = gpio_get_level(plane_nap::PANEL_POWER);
+                gpio_reset_pin(plane_nap::PANEL_POWER);
+                gpio_set_level(plane_nap::PANEL_POWER, 1);
+                gpio_set_direction(plane_nap::PANEL_POWER, GPIO_MODE_OUTPUT);
+                id(bsp_battery_enable).turn_off();   // in case a battery read had just begun
+                plane_nap::Result r = plane_nap::sleep_ms(600000UL);   // 10 min at rest first
+                App.feed_wdt();
+                int n = snprintf(res.t, sizeof(res.t), "p43=%d %.4f", before, volts());
+                // Mirrored, so a steady drift of the cell cancels out
+                static const plane_nap::Pins ORDER[6] = {plane_nap::KEEP, plane_nap::POWERED, plane_nap::RELEASED,
+                                                         plane_nap::RELEASED, plane_nap::POWERED, plane_nap::KEEP};
+                for (int i = 0; i < 6 && r.cause == 0; i++) {
+                  // Each state starts from a panel that is set up and powered off (0x02), as after a drawing
+                  id(eink).initialize();
+                  App.feed_wdt();
+                  if (ORDER[i] == plane_nap::RELEASED) id(eink).deep_sleep();
+                  r = plane_nap::sleep_ms(6000000UL, ORDER[i]);
+                  App.feed_wdt();
+                  const float v = volts();
+                  n += snprintf(res.t + n, sizeof(res.t) - n, " %c%.4f", "KPR"[ORDER[i]], v);
+                  // Saved after every step, so a crash or an empty battery keeps what was measured
+                  pref.save(&res);
+                  global_preferences->sync();
+                }
+                if (r.cause != 0) {
+                  snprintf(res.t + n, sizeof(res.t) - n, " ended %d", r.cause);
+                  pref.save(&res);
+                  global_preferences->sync();
+                }
+            # The clean way back to normal: everything the test touched is set up again
+            - lambda: 'App.safe_reboot();'
+          else:
+            - lambda: 'id(power_test_text).publish_state("refused: not the test board, busy, on trial, or battery under 40 %");'
   # Night deep sleep: one report to the monitor when Wi-Fi is up, then sleep until "Wake at". night_sleep_ok is tested
   # again after the report, because a key, a setting or an update may have come in while it waited.
   # deep_sleep.enter appears only here, right after that test.
@@ -1766,6 +1842,14 @@ text:
   - id: !extend set_find2
     web_server: { sorting_group_id: grp_weather, sorting_weight: 3 }
 
+button:
+  # Starts the power test. Internal on purpose: not on the page, only by POST /button/Power%20test%20start/press
+  - platform: template
+    name: "Power test start"
+    internal: true
+    on_press:
+      - script.execute: power_test_go
+
 text_sensor:
   # Report log and last empty-battery sleep (globals hb_c, hb_last, empty_note above): read-only lines on the page
   - platform: template
@@ -1795,6 +1879,21 @@ text_sensor:
     web_server: { sorting_group_id: grp_advanced, sorting_weight: 10 }
     lambda: |-
       return id(empty_note).empty() ? std::string("none since the last full start") : id(empty_note);
+  # Power test (README "Power test"): internal, so not on the page; read it at /text_sensor/Power%20test
+  - platform: template
+    id: power_test_text
+    name: "Power test"
+    internal: true
+    update_interval: 60s
+    lambda: |-
+      static bool read = false;
+      if (read) return {};
+      read = true;
+      plane_nap::TestText res{};
+      auto pref = global_preferences->make_preference<plane_nap::TestText>(fnv1_hash(plane_nap::POWER_TEST_KEY), true);
+      if (!pref.load(&res)) return std::string("none yet");
+      res.t[sizeof(res.t) - 1] = '\0';
+      return std::string(res.t);
   - platform: template
     name: "Last nap test"
     icon: mdi:battery-clock-outline
