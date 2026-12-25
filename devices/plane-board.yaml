@@ -46,8 +46,12 @@ substitutions:
   # under the 32 byte SSID limit. hotspot_name (globals below) carries it to the setup screen, so the text and the QR
   # code there name the hotspot the board really opens.
   # First the panel's power switch (plane-board/nap.h): on before the display's own setup (priority 400).
+  # Then the start's battery reading, before the Wi-Fi comes on (batt_early below, README "Battery reading"). This
+  # automation runs before the ADC sensor's setup (same priority 600, registered first), so the ADC is free. NAN (it
+  # was not) leaves the reading to the first 30 s tick, as before.
   early_boot: |-
     plane_nap::panel_power_on();
+    id(batt_early) = plane_empty::read_volts();
     uint8_t mac[6];
     get_mac_address_raw(mac);
     char ap[33];
@@ -507,8 +511,8 @@ display:
 # Our own interrupt counter in plane-board/keys.h, so a press made while a fetch blocks the board is not lost
 # (ESPHome's gpio binary_sensor dropped those). Presses are acted on within 20 ms, or right after a fetch ends.
 # Battery, as in Seeed's ESPHome guide for this kit: GPIO6 switches the measuring divider on, GPIO1 reads half
-# the battery voltage. Read every 5 minutes, and every 30 s while the battery is empty (so the screen notices the
-# USB cable soon), with the divider on only while measuring, to save power (battery_read, 30 s interval below).
+# the battery voltage. Read at boot, at the end of naps, every 5 or 10 minutes while awake, and every 30 s while the
+# battery is empty (so the screen notices the USB cable soon), with the divider on only while measuring, to save power (battery_read, 30 s interval below).
 # The percent and the voltage go to battery_update in the common file, which decides what the screen shows.
 output:
   - platform: gpio
@@ -632,6 +636,12 @@ globals:
   - id: batt_ticks          # 30 s ticks since the last battery reading; 0 = read on the next tick (so at boot too)
     type: int
     initial_value: "0"
+  - id: batt_early          # battery volts read at boot before the Wi-Fi came on; NAN = none, or already published
+    type: float
+    initial_value: "NAN"
+  - id: batt_after_nap      # read at the end of a nap, not yet published (that waits for the Wi-Fi join or its timeout)
+    type: bool
+    initial_value: "false"
   - id: nap_test_rem_ms     # night nap test: what is left of the night for the deep sleep after it, 0 = no test ran
     type: uint32_t
     initial_value: "0"
@@ -663,7 +673,7 @@ globals:
   - id: nap_upd_now         # this wake starts a firmware check
     type: bool
     initial_value: "false"
-  - id: nap_batt_ms         # wall_ms() of the first nap or of the last battery reading a wake started
+  - id: nap_batt_ms         # wall_ms() of the last battery reading at the end of a nap, 0 = none yet
     type: uint32_t
     initial_value: "0"
   - id: nap_rejoin_ms       # millis() when the Wi-Fi did not come back within 30 s after a nap, 0 = it did
@@ -1320,7 +1330,6 @@ script:
       - lambda: |-
           id(nap_ms_v) = plane_nap::nap_ms(millis(), id(fetch_last_ms), id(plane_every_s));
           if (id(nap_upd_ms) == 0) id(nap_upd_ms) = std::max<uint32_t>(plane_clock::wall_ms(), 1);
-          if (id(nap_batt_ms) == 0) id(nap_batt_ms) = std::max<uint32_t>(plane_clock::wall_ms(), 1);
           id(nap_press_ms) = id(last_press_ms);
           id(nap_net_hold) = true;
           // How long the board was up since the last nap (measuring, 18 Dec 2026: is a faster Wi-Fi join worth it?)
@@ -1350,6 +1359,18 @@ script:
             }
           }
           id(nap_wake_ms) = std::max<uint32_t>(millis(), 1);
+          // The battery, now that the Wi-Fi is still off: with it on, readings on both boards were often a false
+          // 100 % (25 Dec 2026, README "Battery reading"). At most every 4 minutes, so once per wake at the 5
+          // minute rhythm. Published further down, after the Wi-Fi join or its timeout. battery_read never runs
+          // here: nap_ok waits for it and the 30 s interval holds it while nap_net_hold is set.
+          if (id(nap_batt_ms) == 0 || plane_clock::wall_ms() - id(nap_batt_ms) >= 240000UL) {
+            id(bsp_battery_enable).turn_on();
+            delay(200);
+            id(battery_voltage).update();
+            id(bsp_battery_enable).turn_off();
+            id(nap_batt_ms) = std::max<uint32_t>(plane_clock::wall_ms(), 1);
+            id(batt_after_nap) = true;
+          }
           if (plane_nap::bad_nap(r, id(nap_ms_v))) {
             if (++id(nap_bad) >= 3) {
               id(nap_off) = true;
@@ -1395,13 +1416,12 @@ script:
       - if:
           condition:
             lambda: |-
-              if (!wifi::global_wifi_component->is_connected() || id(battery_read).is_running()) return false;
-              if (plane_clock::wall_ms() - id(nap_batt_ms) < 300000UL) return false;
-              id(nap_batt_ms) = std::max<uint32_t>(plane_clock::wall_ms(), 1);
+              if (!id(batt_after_nap)) return false;
+              id(batt_after_nap) = false;
               id(batt_ticks) = 1;
               return true;
           then:
-            - script.execute: battery_read
+            - component.update: battery_level
       - if:
           condition:
             lambda: 'return wifi::global_wifi_component->is_connected() && ${work_ok};'
@@ -1710,16 +1730,28 @@ interval:
           then:
             - script.execute: nap_go
   # Battery: one interval for both rhythms, so two reads can never overlap: every 30 s while the battery is empty
-  # (batt_state 2), else every 10th tick (5 minutes). The first tick reads at once, as the old 5 min interval did a
-  # few seconds after boot. battery_read is a single mode script, and a tick is skipped while it still runs.
+  # (batt_state 2), else every 10th tick (5 minutes), or every 20th with naps on and a good battery.
+  # The first tick comes a few seconds after boot. battery_read is a single mode script, and a tick is skipped while it still runs.
+  # The first tick publishes the reading made at boot before the Wi-Fi came on (batt_early), or
+  # reads at once when there is none. Every 20th tick with naps on, because by then the first nap has normally read
+  # the battery with the Wi-Fi off.
   - interval: 30s
     then:
       - if:
           condition:
             lambda: |-
-              if (id(battery_read).is_running()) return false;
+              if (id(battery_read).is_running() || id(nap_net_hold)) return false;
+              if (!std::isnan(id(batt_early))) {
+                // publish_state runs the sensor's own filter (times 2), so hand it the voltage at the pin
+                id(battery_voltage).publish_state(id(batt_early) / 2.0f);
+                id(batt_early) = NAN;
+                id(battery_level).update();
+                id(batt_ticks) = 1;
+                return false;
+              }
+              const bool naps = id(set_nap).state && id(batt_life) >= 1 && !id(nap_off);
               const bool due = id(batt_state) == 2 || id(batt_ticks) == 0;
-              id(batt_ticks) = due ? 1 : (id(batt_ticks) + 1) % 10;
+              id(batt_ticks) = due ? 1 : (id(batt_ticks) + 1) % (naps && id(batt_state) == 0 ? 20 : 10);
               return due;
           then:
             - script.execute: battery_read
