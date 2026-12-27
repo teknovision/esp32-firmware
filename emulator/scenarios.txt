@@ -4,6 +4,7 @@
 planes-over-the-house|demo|planes|12|last|0|5|Planes view, featured plane with the OVER THE HOUSE banner, second plane on the radar
 planes-fast-mode-1min|demo|planes-1min|28|re:^0.5.SWR123|80000|5|"Plane checks" 1 min, the demo plane in range but outside the inner ring: fast mode, a frame per 10 s check (frames.txt times)
 planes-fast-mode-gap-1min|demo|planes-gap-1min|45|last|20000|5|"Plane checks" 1 min, one plane list without the plane: fast mode carries on and the plane is back 10 s later (log and frames.txt)
+planes-follow-pass-long|demo|planes-auto-lifelong|280|last|0|5|"Battery life" Long, Auto view on: the pass is followed with a frame per 10 s check, the weather is back about 2 minutes after the plane was last seen (log and frames.txt times)
 planes-featured-two-planes|demo|planes|25|re:^0.25.SWR123.A333.1524.296.[0-9]+...ok|1309000|25|Planes view, featured plane not over the house, two planes in the air
 planes-looking-checking-range|demo|planes|25|re:^0.25.chk|1309000|25|Planes view, "Looking for planes, Checking out to 25 km" after a range change
 planes-looking-first-check-nowifi-note|demo|nowifi-note|10|re:^0.5...0.0.*nowifi|0|5|Planes view at boot, "Looking for planes, First check on its way", No Wi-Fi note

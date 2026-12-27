@@ -42,12 +42,15 @@ substitutions:
   # - life_redraw_s: shortest gap between screen redraws in seconds; min_refresh_s wins when it is longer. Only
   #   the normal gap: a key press, a setting, a new featured plane, the OVER banner and the other urgent redraws
   #   of redraw_if_changed are not held back by it.
-  # - life_fast: 1 = fast mode may run (fast_check_every, fast_refresh_s), 0 = never.
+  # - life_fast: 1 = fast mode may run (fast_check_every, fast_refresh_s), 0 = never. On for every level since
+  #   27 Dec 2026 (owner decision "Follow each pass"): with 2 or 5 minutes between checks one old picture stayed up
+  #   long after the plane had gone. A check that finds a plane now follows it until it has left, then the board
+  #   naps again (nap_ok waits for fast mode).
   # - life_hb_min: minutes between heartbeats (device file, on its 30 min tick, so 30 or 60). Never above 60: the
   #   monitor marks a board quiet after 2 hours.
   life_check_s: "0, 120, 300"
   life_redraw_s: "0, 360, 900"
-  life_fast: "1, 0, 0"
+  life_fast: "1, 1, 1"
   life_hb_min: "30, 30, 60"
   # Seconds added to a plane's position age when it is moved forward along its track (parse_planes). The picture
   # stays up until the next redraw, so the plane is drawn where it will be in the MIDDLE of that time: about 3 s for
@@ -76,10 +79,18 @@ substitutions:
   # the hold is at least two checks plus 10 s (auto_view_apply), so one missed list still costs no refresh:
   # 1 min 130 s, 2 min 250 s, 5 min 610 s. The hold counts from the last check that saw a plane: fast mode checks
   # (every 10 s while a plane is in range) end with the first empty list, so they neither shorten nor lengthen it.
+  # On "Battery life" Medium and Long it is auto_hold_s after a real plane, whatever the check gap (owner decision
+  # 27 Dec 2026): the picture of a plane that has gone must not stay up for 10 minutes. The checks there are too far
+  # apart to end it on time, so the end of the hold makes a check due (the 5 s plane tick) and ends a nap (nap_go).
+  # A hold started by a key (auto_peek) keeps the longer time.
   auto_hold_s: "120"
+  # A hold after a real plane is running on Medium or Long
+  pass_hold: '(id(set_auto).state && id(batt_life) >= 1 && id(auto_plane_ms) != 0 && !id(auto_peek))'
+  # Milliseconds until that hold ends, 0 = over and waiting for its check, UINT32_MAX = no such hold
+  pass_hold_left_ms: '([]() -> uint32_t { if (!${pass_hold}) return UINT32_MAX; const uint32_t gone = plane_clock::wall_ms() - id(auto_plane_ms); return gone >= ${auto_hold_s} * 1000UL ? 0 : ${auto_hold_s} * 1000UL - gone; })()'
   # Works out the view to draw (id(view)) from the chosen one (id(view_set)), "Auto view" and the hold above.
   # One statement block, used wherever the chosen view, the plane list or the time can change it.
-  auto_view_apply: '{ const uint32_t now_ = plane_clock::wall_ms(); if (id(auto_plane_ms) != 0 && now_ - id(auto_plane_ms) >= std::max<uint32_t>(${auto_hold_s}, 2 * id(plane_every_s) + 10) * 1000UL) { id(auto_plane_ms) = 0; id(auto_peek) = false; } const int v_ = !id(set_auto).state ? id(view_set) : (id(auto_plane_ms) == 0 ? 1 : (id(view_set) == 1 ? 0 : id(view_set))); if (v_ != id(view)) { ESP_LOGI("view", "drawing view %d (chosen %d, auto view %s)", v_, id(view_set), id(set_auto).state ? "on" : "off"); id(view) = v_; } }'
+  auto_view_apply: '{ const uint32_t now_ = plane_clock::wall_ms(); if (id(auto_plane_ms) != 0 && now_ - id(auto_plane_ms) >= (${pass_hold} ? (uint32_t) ${auto_hold_s} : std::max<uint32_t>(${auto_hold_s}, 2 * id(plane_every_s) + 10)) * 1000UL) { id(auto_plane_ms) = 0; id(auto_peek) = false; } const int v_ = !id(set_auto).state ? id(view_set) : (id(auto_plane_ms) == 0 ? 1 : (id(view_set) == 1 ? 0 : id(view_set))); if (v_ != id(view)) { ESP_LOGI("view", "drawing view %d (chosen %d, auto view %s)", v_, id(view_set), id(set_auto).state ? "on" : "off"); id(view) = v_; } }'
   ink: COLOR_ON
   paper: COLOR_OFF
   # "true" = the first-boot place above is a real place. "false" here: it is the fallback village, so the board
@@ -1171,7 +1182,7 @@ select:
             # not depend on this setting, so it carries on.
             - script.execute: sync_settings
   # Battery life (owner decision 9 Dec 2026): Short = as before, Medium and Long check planes less often, redraw the
-  # screen less often, never run fast mode, and Long sends the heartbeat every 60 min (life_* at the top).
+  # screen less often while no plane is in range, and Long sends the heartbeat every 60 min (life_* at the top).
   # Saved as the option index: only ever append options, never reorder them.
   - platform: template
     id: set_batt_life
@@ -4513,7 +4524,7 @@ script:
           // Fast mode: any plane in the air inside the radar range (air holds only those), on every "Plane checks"
           // setting (owner decision 3 Dec 2026). An empty sky ends it and the chosen "Plane checks" rhythm returns,
           // after one more fast check (fast_miss), so a single list without the plane does not end it.
-          // Never with "Battery life" Medium or Long (life_fast false; sync_settings ends a running one).
+          // On every "Battery life" level that life_fast allows (sync_settings ends a running one otherwise).
           {
             bool want = !air.empty() && id(view) != 1 && ${work_ok} && id(life_fast);
             if (!air.empty()) {
@@ -5583,7 +5594,9 @@ interval:
               if (!(${work_ok}) || id(fast_mode)) return false;
               const uint32_t now = millis();
               // A check that started less than 20 s ago (Wi-Fi catch-up, a key, a setting) is fresh enough
-              const uint32_t p = std::max<uint32_t>(20000UL, id(plane_every_s) * 1000UL - 2500UL);
+              // The end of the hold after a pass on Medium and Long also makes a check due (auto_hold_s)
+              const uint32_t p = ${pass_hold_left_ms} == 0 ? 20000UL
+                                 : std::max<uint32_t>(20000UL, id(plane_every_s) * 1000UL - 2500UL);
               if (id(fetch_last_ms) != 0 && now - id(fetch_last_ms) < p) return false;
               // Also counts checks made without Wi-Fi (they do not set fetch_last_ms), so a Wi-Fi outage is one
               // miss per period, as before, not one every 5 s

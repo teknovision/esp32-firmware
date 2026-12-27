@@ -33,12 +33,14 @@ static constexpr uint32_t MAX_MS = 15UL * 60000UL; // never longer, whatever the
 // Pure, tested on a computer. How long to nap now, in ms; 0 = no nap.
 // now_ms: millis(). last_ms: millis() when the last plane check started (0 = none yet). period_s: seconds between
 // plane checks. The nap ends when the next check is due; the Wi-Fi join after it makes that check a few seconds late.
-inline uint32_t nap_ms(uint32_t now_ms, uint32_t last_ms, uint32_t period_s) {
+// hold_left_ms: time until the last plane picture must go (pass_hold_left_ms in common.yaml), UINT32_MAX = none. The
+// nap ends then at the latest, so the picture does not stay up until the next check.
+inline uint32_t nap_ms(uint32_t now_ms, uint32_t last_ms, uint32_t period_s, uint32_t hold_left_ms) {
   if (last_ms == 0 || period_s == 0 || period_s > 86400UL) return 0;
   const uint32_t period = period_s * 1000UL;
   const uint32_t gone = now_ms - last_ms;   // unsigned: right across the 49 day wrap of millis()
   if (gone >= period) return 0;
-  const uint32_t left = period - gone;
+  const uint32_t left = std::min(period - gone, hold_left_ms);
   if (left < MIN_MS) return 0;
   return std::min(left, MAX_MS);
 }

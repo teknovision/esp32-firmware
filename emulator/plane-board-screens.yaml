@@ -148,7 +148,8 @@ script:
           id(set_plane_every).make_call().set_index(sc.find("-1min") != std::string::npos ? 1 : 0).perform();
           // "Battery life" on Short: the scenario timings (fast mode, 30 s checks, redraws within the wait) were made
           // for it. The board's default is Long (13 Dec 2026), which would hold checks to 5 min and redraws to 15 min.
-          id(set_batt_life).make_call().set_index(0).perform();
+          // "-lifelong" scenarios set Long, to show that a pass is followed and its picture goes away in time.
+          id(set_batt_life).make_call().set_index(sc.find("-lifelong") != std::string::npos ? 2 : 0).perform();
           // Auto view off, except in the "-auto" scenarios, which keep the default (on) to show its view rule
           if (sc.find("-auto") == std::string::npos) id(set_auto).turn_off();
           if (sc != "night") id(set_night).turn_off();
@@ -273,6 +274,17 @@ script:
             # "-late-key": 60 s later instead, when the demo plane has left and the Auto view hold still runs.
             - delay: !lambda 'return id(scn).find("-late-key") != std::string::npos ? 60000 : 5000;'
             - script.execute: next_view
+      # "-lifelong": the demo pair would be back 90 s after it left, before the 2 minute hold ends, so once it has left
+      # (about 109 s at 5 km) the sky stays empty (sky number 9, see "-gap").
+      - if:
+          condition:
+            lambda: 'return id(scn).find("-lifelong") != std::string::npos;'
+          then:
+            - delay: 115s
+            - lambda: |-
+                id(demo_sky) = 9;
+                id(demo_sky_ms) = millis();
+                ESP_LOGI("shots", "the plane has left for good");
       # "-gap": one plane list without the plane (an ADS-B gap) while fast mode runs. An unused sky number (9) leaves
       # only planes far outside 5 km, so exactly one check sees an empty sky; then the moving pair comes back.
       - if:

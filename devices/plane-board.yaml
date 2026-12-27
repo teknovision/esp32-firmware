@@ -1328,7 +1328,7 @@ script:
     mode: single
     then:
       - lambda: |-
-          id(nap_ms_v) = plane_nap::nap_ms(millis(), id(fetch_last_ms), id(plane_every_s));
+          id(nap_ms_v) = plane_nap::nap_ms(millis(), id(fetch_last_ms), id(plane_every_s), ${pass_hold_left_ms});
           if (id(nap_upd_ms) == 0) id(nap_upd_ms) = std::max<uint32_t>(plane_clock::wall_ms(), 1);
           id(nap_press_ms) = id(last_press_ms);
           id(nap_net_hold) = true;
@@ -1726,7 +1726,7 @@ interval:
           condition:
             lambda: |-
               return !id(nap_go).is_running() && ${nap_ok} &&
-                     plane_nap::nap_ms(millis(), id(fetch_last_ms), id(plane_every_s)) > 0;
+                     plane_nap::nap_ms(millis(), id(fetch_last_ms), id(plane_every_s), ${pass_hold_left_ms}) > 0;
           then:
             - script.execute: nap_go
   # Battery: one interval for both rhythms, so two reads can never overlap: every 30 s while the battery is empty
