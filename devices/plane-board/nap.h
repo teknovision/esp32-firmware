@@ -101,7 +101,11 @@ inline void panel_power_on() {
 }
 
 // Light sleep for ms, or until a key goes down. The caller has stopped the Wi-Fi. Blocks until the wake.
-inline Result sleep_ms(uint32_t ms) {
+// chips_off (README "Chip test", the night test on the home board only): also cuts the supply of the flash and the
+// PSRAM (VDD_SPI). The PSRAM has forgotten everything after it and is no longer set up, so the caller must not touch
+// anything kept there and must restart the chip. Espressif advises against it: a key that wakes the chip while the
+// flash is still losing its supply can leave the flash not working (ESP-IDF 5.5.5, "Sleep Modes", power-down of flash).
+inline Result sleep_ms(uint32_t ms, bool chips_off = false) {
   for (int i = 0; i < 3; i++)
     if (gpio_get_level(KEYS[i]) == 0) return {-2, 0, 0};
   bool ok = true;
@@ -112,6 +116,12 @@ inline Result sleep_ms(uint32_t ms) {
   }
   ok = esp_sleep_enable_gpio_wakeup() == ESP_OK && ok;
   ok = esp_sleep_enable_timer_wakeup((uint64_t) ms * 1000ULL) == ESP_OK && ok;
+  if (chips_off) {
+    // AUTO first: an earlier light sleep has left the option on ON with a count of 0, and OFF is then refused
+    // (sleep_modes.c:2527-2540 and :2727-2729, ESP-IDF 5.5.5)
+    esp_sleep_pd_config(ESP_PD_DOMAIN_VDDSDIO, ESP_PD_OPTION_AUTO);
+    ok = esp_sleep_pd_config(ESP_PD_DOMAIN_VDDSDIO, ESP_PD_OPTION_OFF) == ESP_OK && ok;
+  }
   Result r = {-1, 0, 0};
   if (ok) {
     const int64_t t0 = esp_timer_get_time();
@@ -126,6 +136,7 @@ inline Result sleep_ms(uint32_t ms) {
       r.cause = c == ESP_SLEEP_WAKEUP_TIMER ? 0 : c == ESP_SLEEP_WAKEUP_GPIO ? 1 : 2;
     }
   }
+  if (chips_off) esp_sleep_pd_config(ESP_PD_DOMAIN_VDDSDIO, ESP_PD_OPTION_AUTO);
   // Always undone, also after an error: the night deep sleep sets its own wake sources, and the keys need their
   // edge interrupt back
   esp_sleep_disable_wakeup_source(ESP_SLEEP_WAKEUP_TIMER);
