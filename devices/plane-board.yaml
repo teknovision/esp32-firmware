@@ -296,6 +296,8 @@ esphome:
     - plane-board/nap.h
     # Empty-battery sleep (deep sleep with a 10 minute battery look, empty_sleep_go below)
     - plane-board/empty.h
+    # Stopwatch of the morning start (measures only, "Last wake" on the page)
+    - plane-board/waketime.h
     - plane-board/fwguard.h
     - plane-board/placerule.h
     - plane-board/lang.h
@@ -442,6 +444,7 @@ deep_sleep:
   on_wake:
     - lambda: |-
         id(wake_kind) = cause == deep_sleep::WAKEUP_CAUSE_TIMER ? 1 : cause == deep_sleep::WAKEUP_CAUSE_GPIO ? 2 : 3;
+        if (id(wake_kind) == 1) plane_wake::start();
         // Empty-battery sleep (plane-board/empty.h): this wake is its 10 minute battery look, or a key. Runs before
         // the Wi-Fi (setup priority 250) and the display (400) are set up, so a look costs about a second.
         if (!plane_empty::armed()) return;
@@ -1752,6 +1755,7 @@ interval:
   # does not nap (nap_ok). Not during a hotspot, a Wi-Fi reset, an install or a firmware trial.
   - interval: 500ms
     then:
+      - lambda: 'plane_wake::tick(wifi::global_wifi_component->is_connected(), id(fetch_last_ms));'
       - lambda: |-
           if (id(nap_rejoin_ms) == 0) return;
           if (wifi::global_wifi_component->is_connected()) {
@@ -1889,6 +1893,19 @@ text_sensor:
         res.t[sizeof(res.t) - 1] = '\0';
       }
       return res.t[0] == '\0' ? std::string("none yet") : std::string(res.t);
+  # Stopwatch of the last start out of deep sleep (README "Last wake", plane-board/waketime.h)
+  - platform: template
+    name: "Last wake"
+    icon: mdi:timer-outline
+    entity_category: diagnostic
+    update_interval: 60s
+    web_server: { sorting_group_id: grp_advanced, sorting_weight: 13 }
+    lambda: |-
+      if (plane_wake::before_ms < 0) return std::string("no timer wake since the last start");
+      const float b = plane_wake::before_ms / 1000.0f;
+      return str_sprintf("seconds after the wake: program %.2f (%.2f of it before the clock), Wi-Fi %.1f, first plane check %.1f",
+                         b + plane_wake::setup_ms / 1000.0f, b, plane_wake::wifi_ms ? b + plane_wake::wifi_ms / 1000.0f : 0.0f,
+                         plane_wake::check_ms ? b + plane_wake::check_ms / 1000.0f : 0.0f);
   - id: !extend place_show
     web_server: { sorting_group_id: grp_location, sorting_weight: 1 }
   # Credits: adsb.fi asks to be cited with a link; the others are named too
