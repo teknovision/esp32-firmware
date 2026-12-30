@@ -225,14 +225,20 @@ inline bool trial_check_due(bool trial, bool done, bool proof, bool connected, u
 }
 
 // Install after a manifest check that ended well? avail: an update is offered. asked: the monitor sent "install".
-// skipped: the offered version is the one this board went back from. tried: an install of that very version was
-// already started during this start (Offers below); it failed, since a good one restarts the board.
-// - The automatic path (Auto update on) installs an offered version at most once per start: never the skipped one,
-//   never one already tried. So a failed install is not retried until the next start (ESPHome itself did the same
-//   for any version: its trigger fires only on the change into "available", http_request_update.cpp:226-228, and a
-//   failed install leaves it "available", :62-65), but a newer release, a different version, is taken at once, and
-//   so is an offer that came while Auto update was off once it is turned on. It cannot loop fast: a failed install
-//   does not restart the board (ota_http_request.cpp:57-63) and a rolled back one is skipped from then on.
+// skipped: the offered version is the one this board went back from. held: an install of that very version was
+// started before in this start and its retry is not due (OfferState WAIT or USED_UP below); a good install restarts
+// the board, so a version tried before has failed.
+// - The automatic path (Auto update on) installs an offered version unless it is the skipped one or held. A failed
+//   install is tried again at the first firmware check at least 5 hours after the last try began (usually about 6
+//   hours, at most about 11 when the checks succeed, each failed check adds up to 6 more: they come every 6 h), 3 tries per version and start at most; after the third it
+//   waits for a restart, a newer release or the owner's Install. Before 30 Dec 2026 it was one try per start (ESPHome
+//   itself does the same for any version: its trigger fires only on the change into "available",
+//   http_request_update.cpp:226-228, and a failed install leaves it "available", :62-65); on 28 Dec 2026 the first
+//   try failed on the home board and about 30 checks did nothing, while a second try hours later worked. A newer
+//   release, a different version, is taken at once, and so is an offer that came while Auto update was off once it is
+//   turned on. It cannot loop fast, except by a crash during an install (a restart forgets the count): 5 hours between tries, a failed install does not restart the board
+//   (ota_http_request.cpp:57-63) and a rolled back one is skipped from then on. The cost: a release that can never
+//   install costs up to 3 full downloads (about 1.6 MB each) per start.
 // - The owner's "install" does what it says (YES), also for a version tried before, and also for the skipped one
 //   (OVERRIDE): a version can be noted bad without being bad (power cut, RESET or a Wi-Fi reset hold during its first
 //   minute), and without this the owner could not get that board onto it until the next release. The trial still
@@ -240,43 +246,117 @@ inline bool trial_check_due(bool trial, bool done, bool proof, bool connected, u
 //   rollback writes it again.
 enum class Go : uint8_t { NO, YES, OVERRIDE };
 
-inline Go install_go(bool avail, bool auto_on, bool asked, bool skipped, bool tried) {
+inline Go install_go(bool avail, bool auto_on, bool asked, bool skipped, bool held) {
   if (!avail) return Go::NO;
   if (asked) return skipped ? Go::OVERRIDE : Go::YES;
-  return (auto_on && !skipped && !tried) ? Go::YES : Go::NO;
+  return (auto_on && !skipped && !held) ? Go::YES : Go::NO;
 }
 
-// What the guard remembers about offers during one start: the version an install was last started for, whatever
-// started it (the guard, the owner's order, or a request on the LAN), seen as the entity's INSTALLING publish. RAM
-// only, so it costs no flash write; a restart forgets it, which allows one more try per start.
+// What the guard remembers about installs during one start, in RAM only (no flash write; a restart forgets it, so a
+// crash or restart during an install does not count against the limit). tried: the version an install was last
+// started for, whatever started it (the guard, the owner's order, or a request on the LAN), seen as the entity's
+// INSTALLING publish. tries: installs of that version so far (0 = none, so time 0 needs no special meaning). last_ms:
+// wall_ms() at the BEGIN of the last one. running: INSTALLING was published and nothing else since.
 struct Offers {
   char tried[24];
+  uint32_t last_ms;
+  uint8_t tries;
+  bool running;
 };
 
-// An install of version v starts. Kept only when it passes version_ok, the rule of the rollback record (1 to 23
-// characters, so it always fits): any other version is installed only on the owner's order (offer_go), so the
-// automatic path never needs to recognise it. Either way the version tried before is forgotten: the offer moved on.
-inline void offer_installing(Offers &o, const char *v) {
-  std::memset(o.tried, 0, sizeof(o.tried));
-  if (version_ok(v)) std::strncpy(o.tried, v, sizeof(o.tried) - 1);
+// 5 hours between two tries of one version, at most 3 tries of it. The time is wall time (plane_clock::wall_ms(), awake
+// plus slept, plane-board/clock.h), never millis(), which stands still in naps. The sums use unsigned subtraction,
+// which is safe over the 32 bit wrap. The pure part takes `now` as an argument and does not include clock.h.
+static constexpr uint32_t RETRY_AFTER_MS = 5UL * 3600UL * 1000UL;
+static constexpr uint8_t MAX_TRIES = 3;
+
+// Every publish of the update entity goes in here first, before manifest_ok may throw it away. One install is the
+// change into INSTALLING: the entity publishes INSTALLING on perform() and on each progress step
+// (http_request_update.cpp:57-61, :251-252) and any other publish ends it; a failed install publishes AVAILABLE with
+// the error set (:62-65), which manifest_ok rejects, so the end has to be seen here. INSTALLING many times is one try,
+// with the time of the first. In a rare race one install could count as two tries; that only makes the board more
+// careful. A version that fails version_ok (1 to 23 characters, digits and dots) is not kept: it is installed only on
+// the owner's order (offer_go). Either way the version tried before is forgotten: the offer moved on.
+inline void offer_publish(Offers &o, Pub p, const char *v, uint32_t now) {
+  if (p != Pub::INSTALLING) {
+    o.running = false;
+    return;
+  }
+  if (!version_ok(v)) {
+    std::memset(&o, 0, sizeof(o));
+    return;
+  }
+  if (std::strncmp(o.tried, v, sizeof(o.tried)) != 0) {
+    std::memset(&o, 0, sizeof(o));
+    std::strncpy(o.tried, v, sizeof(o.tried) - 1);
+  }
+  if (o.running) return;
+  o.running = true;
+  o.last_ms = now;
+  if (o.tries < 255) o.tries++;
 }
 
-inline bool offer_tried(const Offers &o, const char *latest) {
-  return o.tried[0] != '\0' && latest != nullptr && std::strcmp(o.tried, latest) == 0;
+// NEVER: no install of that version in this start. WAIT: tried, the next try is not due. USED_UP: tried MAX_TRIES
+// times. AGAIN: tried before and due now.
+enum class OfferState : uint8_t { NEVER, WAIT, USED_UP, AGAIN };
+
+inline OfferState offer_state(const Offers &o, const char *latest, uint32_t now) {
+  if (o.tries == 0 || latest == nullptr || std::strcmp(o.tried, latest) != 0) return OfferState::NEVER;
+  if (o.tries >= MAX_TRIES) return OfferState::USED_UP;
+  return (uint32_t) (now - o.last_ms) >= RETRY_AFTER_MS ? OfferState::AGAIN : OfferState::WAIT;
+}
+
+// Milliseconds until the next try is due (0 when due), for the log
+inline uint32_t offer_left_ms(const Offers &o, uint32_t now) {
+  const uint32_t gone = now - o.last_ms;
+  return gone >= RETRY_AFTER_MS ? 0 : RETRY_AFTER_MS - gone;
 }
 
 // The decision for one manifest check that ended well: avail and latest from the entity, the rest from the guard.
 // A latest version that is not digits and dots is installed only on the owner's order.
-inline Go offer_go(const Offers &o, const Rec &r, bool avail, const char *latest, bool auto_on, bool asked) {
+inline Go offer_go(const Offers &o, const Rec &r, bool avail, const char *latest, bool auto_on, bool asked,
+                   uint32_t now) {
   if (!avail) return Go::NO;
   if (!version_ok(latest)) return asked ? Go::YES : Go::NO;
-  return install_go(true, auto_on, asked, is_skipped(r, latest), offer_tried(o, latest));
+  const OfferState s = offer_state(o, latest, now);
+  return install_go(true, auto_on, asked, is_skipped(r, latest), s == OfferState::WAIT || s == OfferState::USED_UP);
 }
 
 // Auto update was just turned on (it was off): if an offer is waiting that the automatic path would take now, one
-// check is started so the install follows from a fresh manifest (offer_go then says YES).
-inline bool auto_on_recheck(const Offers &o, const Rec &r, bool avail, const char *latest) {
-  return offer_go(o, r, avail, latest, true, false) == Go::YES;
+// check is started so the install follows from a fresh manifest (offer_go then says YES). Before the 5 hours are
+// over or after the third try it says no: that check's result would only be thrown away.
+inline bool auto_on_recheck(const Offers &o, const Rec &r, bool avail, const char *latest, uint32_t now) {
+  return offer_go(o, r, avail, latest, true, false, now) == Go::YES;
+}
+
+// An install wanted (want_install) needs the network: perform() defers flash() to the next loop pass, and flash()
+// without a network fails at once (OTA_CONNECTION_ERROR) and would use up a try. So tick() starts it only when
+// connected. Not connected: the wish waits; after NO_NET_DROP_MS (awake time, millis()) without network in a row it is
+// dropped, because sleep_ok is false while it is set and it must not hold the naps and the night sleep for long. A
+// dropped wish is not a try: for an automatic install the next good check offers it again, but an owner's Install that was dropped is gone and must be pressed again (the monitor deletes the order when it delivers it, and asked_ms is cleared once a check has answered). offline_ms: millis() of the first tick that found it
+// ready but offline, 0 = not offline now; it starts anew once the board was online. During a trial tick() installs
+// nothing: wait, and the time does not count.
+enum class Net : uint8_t { WAIT, GO, DROP };
+static constexpr uint32_t NO_NET_DROP_MS = 120000UL;
+
+inline Net install_net(bool connected, bool trial_running, uint32_t &offline_ms, uint32_t now_ms) {
+  if (trial_running) {
+    offline_ms = 0;
+    return Net::WAIT;
+  }
+  if (connected) {
+    offline_ms = 0;
+    return Net::GO;
+  }
+  if (offline_ms == 0) {
+    offline_ms = now_ms == 0 ? 1 : now_ms;  // 0 means "not offline", so a stamp is never 0
+    return Net::WAIT;
+  }
+  if (now_ms - offline_ms >= NO_NET_DROP_MS) {
+    offline_ms = 0;
+    return Net::DROP;
+  }
+  return Net::WAIT;
 }
 
 enum class Pre : uint8_t { SKIP, GO, GO_CLEARED };
@@ -317,6 +397,9 @@ inline size_t hb_fields(char *out, size_t n, bool auto_on, const Rec &r) {
 #include <esp_ota_ops.h>
 
 #include "esphome/components/network/util.h"
+// wall_ms() for the retry times; only here, so the pure part above stays testable on a computer. The same folder, and
+// devices/plane-board.yaml includes clock.h before this file
+#include "clock.h"
 
 namespace plane_fw {
 
@@ -345,9 +428,10 @@ struct Dev {
   bool done{false};           // trial decided (or the normal start marked good)
   bool proof{false};          // a manifest check ended well since the start (manifest_ok)
   bool auto_on{true};         // Auto update (default on, as RESTORE_DEFAULT_ON before)
-  bool want_install{false};   // a check result asks for an install, done by tick()
+  bool want_install{false};   // a check result asks for an install, done by tick() once the network is up (install_net)
   bool override_skip{false};  // that install is the owner's order and may install the skipped version
-  Offers offers{};            // RAM only: the version an install was last started for during this start
+  Offers offers{};            // RAM only: the installs of this start (version, time of the last, number)
+  uint32_t offline_ms{0};     // millis() of the first tick that found an install ready but offline, 0 = not offline
   uint32_t recheck_ms{0};     // millis() of the check started because Auto update was turned on, 0 = none
   bool recheck_go{false};     // that check is still to be started by tick()
   uint32_t asked_ms{0};       // millis() of the monitor's "install", 0 = none waiting
@@ -395,16 +479,18 @@ inline void on_update_state_() {
                 : s == esphome::update::UPDATE_STATE_INSTALLING ? Pub::INSTALLING
                                                                 : Pub::OTHER;
   const char *latest = d.upd->update_info.latest_version.c_str();
-  // Any install, whoever started it (perform() publishes INSTALLING first, http_request_update.cpp:251-252)
-  if (p == Pub::INSTALLING) {
-    offer_installing(d.offers, latest);
-    return;
-  }
+  // Wall time, never millis(): it stands still in naps (clock.h)
+  const uint32_t now = plane_clock::wall_ms();
+  // First, for every publish: the start and the end of an install are seen here, and a failed install ends in
+  // AVAILABLE with the error set, which manifest_ok throws away just below. Any install counts, whoever started it
+  // (perform() publishes INSTALLING first, http_request_update.cpp:251-252).
+  offer_publish(d.offers, p, latest, now);
+  if (p == Pub::INSTALLING) return;
   if (!manifest_ok(p, d.upd->status_has_error())) return;
   note_proof_();
   const bool avail = p == Pub::AVAILABLE;
   const bool asked = d.asked_ms != 0;
-  const Go go = offer_go(d.offers, d.rec, avail, latest, d.auto_on, asked);
+  const Go go = offer_go(d.offers, d.rec, avail, latest, d.auto_on, asked, now);
   if (go != Go::NO) {
     ESP_LOGI(TAG, "new firmware %s found: installing (%s)", latest,
              go == Go::OVERRIDE ? "asked by the monitor, although this board went back from it once"
@@ -417,8 +503,14 @@ inline void on_update_state_() {
                   "monitor still can)", latest);
   } else if (avail && !d.auto_on) {
     ESP_LOGI(TAG, "new firmware %s found, Auto update is off: not installed", latest);
-  } else if (avail && offer_tried(d.offers, latest)) {
-    ESP_LOGI(TAG, "firmware %s failed to install earlier in this start: not tried again by itself", latest);
+  } else if (avail && offer_state(d.offers, latest, now) == OfferState::WAIT) {
+    ESP_LOGI(TAG, "firmware %s failed to install earlier in this start: tried again by itself at the first check "
+                  "after %u min (%u of %u tries used)",
+             latest, (unsigned) ((offer_left_ms(d.offers, now) + 59999UL) / 60000UL), (unsigned) d.offers.tries,
+             (unsigned) MAX_TRIES);
+  } else if (avail && offer_state(d.offers, latest, now) == OfferState::USED_UP) {
+    ESP_LOGW(TAG, "firmware %s failed to install %u times in this start: not tried again by itself until a restart, a "
+                  "newer release or Install on the monitor", latest, (unsigned) d.offers.tries);
   } else if (avail) {
     ESP_LOGW(TAG, "firmware \"%s\" is not a release version: installed only on Install from the monitor", latest);
   } else if (asked) {
@@ -507,10 +599,11 @@ inline bool set_auto(bool on) {
   const bool saved = d.auto_pref.save(&v);
   if (!esphome::global_preferences->sync() || !saved) ESP_LOGW(TAG, "Auto update setting not saved");
   // Turned on with an offer waiting (it came while Auto update was off): one check now, tick() starts it, and its
-  // result installs (offer_go). Without this the offer would wait for the next check, up to 6 h.
+  // result installs (offer_go). Without this the offer would wait for the next check, up to 6 h. Not for a version
+  // whose retry is not due or used up (auto_on_recheck): that check could not install it.
   if (on && d.upd != nullptr &&
       auto_on_recheck(d.offers, d.rec, d.upd->state == esphome::update::UPDATE_STATE_AVAILABLE,
-                      d.upd->update_info.latest_version.c_str()))
+                      d.upd->update_info.latest_version.c_str(), plane_clock::wall_ms()))
     d.recheck_ms = std::max<uint32_t>(esphome::millis(), 1), d.recheck_go = true;
   return true;
 }
@@ -600,8 +693,23 @@ inline void tick() {
     d.asked_ms = 0;
   }
   // A trial image installs nothing before it is confirmed: the install would confirm it on the way
-  // (ota_backend_esp_idf.cpp:51-56) before it has run its first minute
-  if (d.want_install && !(d.trial && !d.done) && d.upd != nullptr) {
+  // (ota_backend_esp_idf.cpp:51-56) before it has run its first minute. And no install without the network
+  // (install_net): perform() only defers flash(), which without a network fails at once and uses up the try.
+  if (!d.want_install || d.upd == nullptr) {
+    d.offline_ms = 0;
+    return;
+  }
+  // is_disabled too: wifi.disable sets the state DISABLED at once (wifi_component.cpp:1339-1347), but the cached
+  // connected_ behind is_connected() is refreshed only when an event is processed (:777-779), so for a moment after it
+  // is_connected() still says yes, which is the gap between nap_go's wifi.disable and its sleep
+  const Net net = install_net(esphome::network::is_connected() && !esphome::network::is_disabled(), d.trial && !d.done, d.offline_ms, up);
+  if (net == Net::DROP) {
+    // Not a try: an automatic install is offered again by the next good check; an owner's Install is gone and
+    // must be pressed again (see install_net)
+    ESP_LOGW(TAG, "install wanted, but no network for 2 min: dropped");
+    d.want_install = false;
+    d.override_skip = false;
+  } else if (net == Net::GO) {
     const bool ovr = d.override_skip;
     d.want_install = false;
     d.override_skip = false;

@@ -67,7 +67,7 @@ substitutions:
   # default alone reaches no board (the switch saved OFF at its first start, see set_nap below). Built like the
   # "Battery life" step in common.yaml: its own flag in its own NVS preference, set after the switch, one sync.
   # Later starts do nothing, so a board where the switch is turned off on the page afterwards keeps it off.
-  # Runs before booted is true. No nap can follow at once: nap_ok needs 5 minutes since the start. May be
+  # Runs before booted is true. No nap can follow at once: nap_ok needs 2 to 5 minutes since the start. May be
   # removed once every board has run a firmware that contains it.
   boot_once: |-
     {
@@ -145,8 +145,10 @@ substitutions:
     id(set_awake_min).state : 10.0f; return (uint32_t) (std::max(1.0f, std::min(m, 60.0f)) * 60000.0f); })()
   # A nap may start (tested every 0.5 s). The rules that keep a napping board safe and reachable:
   # - switched on, Medium or Long, not a demo build, not switched off by three bad naps in a row (nap_off);
-  # - the same start rules as the night sleep: 5 minutes after any start and the firmware check of that start over,
-  #   no firmware on trial, no install asked for or running, 120 s after a "check now" from the monitor;
+  # - the same start rules as the night sleep: 5 minutes after any start (2 minutes after the morning wake out of the
+  #   night deep sleep, wake_kind 1, as the night sleep itself waits at most 120 s after such a wake; every other start
+  #   keeps 5 so the settings page stays reachable) and the firmware check of that start over, no firmware on trial,
+  #   no install asked for or running, 120 s after a "check now" from the monitor;
   # - a normal working screen: not night, battery not empty, no setup or info screen, the first full screen of this
   #   start drawn, no fast mode;
   # - the Wi-Fi joined (a board whose Wi-Fi is down stays awake, as before), no hotspot;
@@ -167,7 +169,7 @@ substitutions:
     (id(booted) && strcmp("${demo}", "false") == 0 && id(set_nap).state && id(batt_life) >= 1 && !id(nap_off) &&
     heap_caps_get_free_size(MALLOC_CAP_INTERNAL) >= 100000U &&
     (id(upd_started_ms) == 0 || millis() - id(upd_started_ms) >= 60000UL) &&
-    plane_fw::sleep_ok() && millis() >= 300000UL &&
+    plane_fw::sleep_ok() && millis() >= (id(wake_kind) == 1 ? 120000UL : 300000UL) &&
     (id(firmware_update).state != update::UPDATE_STATE_UNKNOWN || id(firmware_update).status_has_error()) &&
     id(firmware_update).state != update::UPDATE_STATE_INSTALLING && !id(ota_busy) &&
     (id(check_asked_ms) == 0 || millis() - id(check_asked_ms) >= 120000UL) &&
@@ -930,7 +932,8 @@ script:
                     # - "install":1: that check, and the newest release installs even with Auto update off, even the
                     #   version this board went back from (the owner's order wins once; the trial still protects).
                     # - "auto":0 or 1: Auto update off or on, kept across restarts. Written only on a change. Turned on
-                    #   with a release waiting that was not tried in this start: one check at once, which installs it.
+                    #   with a release waiting that the automatic path would take now (not skipped, not tried before
+                    #   in this start unless its 5 hour retry is due): one check at once, which installs it.
                     # The board still only installs a signed, newer release. Not in a demo build, and no check while an
                     # install runs (a check already running is ignored by update() itself, http_request_update.cpp:76-79).
                     # check_asked_ms holds the night sleep for 120 s, so this also works on the pre-sleep report.
@@ -1375,9 +1378,12 @@ script:
           // The 200 ms above let the loop run: a key press, a setting change or a check that began in it calls
           // this nap off (the Wi-Fi just comes back). Without this the board would sleep on top of a press, and a
           // check waiting for the Wi-Fi would time out during the nap (its timeout counts the time slept).
+          // sleep_ok: a firmware check that ended in these 200 ms may have asked for an install, and an install
+          // started with the Wi-Fi off fails at once (nothing in nap_ok sees the "Check for update" button's check)
           const bool busy = id(last_press_ms) != id(nap_press_ms) || id(fetch).is_running() ||
                             id(setting_changed).is_running() || id(geocode).is_running() ||
-                            id(fetch_weather_if_due).is_running() || id(wifi_reset).is_running();
+                            id(fetch_weather_if_due).is_running() || id(wifi_reset).is_running() ||
+                            !plane_fw::sleep_ok();
           if (id(nap_ms_v) > 0 && !busy) r = plane_nap::sleep_ms(id(nap_ms_v));
           // millis() stood still in the nap: the wall clock gets the time slept (plane-board/clock.h)
           plane_clock::slept_ms += r.slept_ms;
